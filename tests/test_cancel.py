@@ -82,6 +82,28 @@ def test_confirm_code_works_only_once(store):
         confirm(store, code)
 
 
+def expires_at(store, code):
+    return store.conn.execute(
+        "SELECT expires_at FROM pending_cancels WHERE code = ?", (code,)).fetchone()["expires_at"]
+
+
+def test_cancel_message_states_default_ttl_in_minutes(store):
+    result = request_cancel(store, "A1001")
+
+    assert "10 分鐘" in result["message"]
+    assert expires_at(store, result["confirm_code"]) == NOW + 600
+
+
+def test_cancel_message_follows_ttl_constant(store, monkeypatch):
+    monkeypatch.setattr("q1.agent.CANCEL_TTL_SECONDS", 300)
+
+    result = request_cancel(store, "A1001")
+
+    assert "5 分鐘" in result["message"]
+    assert "10 分鐘" not in result["message"]
+    assert expires_at(store, result["confirm_code"]) == NOW + 300
+
+
 def test_model_cannot_confirm_by_itself(store):
     result = request_cancel(store, "A1001", extra={"confirmed": True})
 

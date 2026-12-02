@@ -78,7 +78,7 @@ class ToolBox:
         except CancelError as e:
             raise ToolError(str(e)) from e
         return {"confirm_code": code,
-                "message": f"已建立取消申請，訂單 {order_id} 尚未取消。請客人在 10 分鐘內用確認碼確認。"}
+                "message": f"已建立取消申請，訂單 {order_id} 尚未取消。請客人在 {CANCEL_TTL_SECONDS // 60} 分鐘內用確認碼確認。"}
 
 
 # The whitelist: tool name to the argument names its schema allows. Only these names reach ToolBox.
