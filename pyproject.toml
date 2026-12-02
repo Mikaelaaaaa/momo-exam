@@ -22,6 +22,7 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "httpx>=0.29.0",
+    "playwright>=1.65.3",
     "pytest>=9.2.0",
     "pyyaml>=6.0.4",
 ]
@@ -29,3 +30,8 @@ dev = [
 [tool.pytest.ini_options]
 pythonpath = ["tests", "tests/q2", "src"]
 testpaths = ["tests"]
+addopts = "-m 'not browser and not real_model'"
+markers = [
+    "browser: drives the q2 page in headless Chromium; run with -m browser outside the sandbox",
+    "real_model: calls the real model behind the LLM Gateway (GATEWAY_BASE_URL, GATEWAY_API_KEY, MODEL_NAME); run with -m real_model -s",
+]

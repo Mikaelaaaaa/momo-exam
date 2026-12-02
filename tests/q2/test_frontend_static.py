@@ -1,0 +1,142 @@
+"""Static checks on src/q2/static/index.html (F3.1): the page built from ui-mock.html, wired to the contract routes."""
+import re
+from html.parser import HTMLParser
+from pathlib import Path
+
+import pytest
+
+INDEX_HTML = Path(__file__).resolve().parents[2] / "src" / "q2" / "static" / "index.html"
+
+REQUIRED_TESTIDS = [
+    "login-form", "login-username", "login-password", "login-submit", "login-error",
+    "user-name", "my-issues-button", "logout", "my-issues-panel", "my-issue-row",
+    "conversation", "message-user", "message-assistant", "result-message",
+    "card", "card-line", "line-title", "line-assignee", "line-status", "line-toggle", "line-before", "line-outcome",
+    "blocked-notice", "blocked-source", "blocked-reason", "card-submit", "card-cancel",
+    "composer-input", "composer-send", "loading", "error-message",
+    "card-line-issue", "example-m1", "example-m3", "example-b", "file-input", "file-chip", "issue-reporter", "issue-assignee",
+]
+GONE_TESTIDS = ["mode-meeting", "mode-request", "blocked-item"]
+CONTRACT_PATHS = {"/login", "/logout", "/me", "/conversation", "/issues/mine", "/chat",
+                  "/cards/", "/card", "/submit", "/cancel"}
+KEY_TEXTS = ["確認卡", "送出", "取消", "不會寫入：", "出自：", "對應工單：", "建立者固定是你", "我的工單", "登出", "試試看"]
+
+
+class Page(HTMLParser):
+    """Elements (tag, attrs, inside login form), script source, and the text outside script and style."""
+
+    def __init__(self):
+        super().__init__()
+        self.elements = []
+        self.scripts = []
+        self.visible = []
+        self.stack = []
+        self.form_depth = None
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "form" and attrs.get("id") == "login-form":
+            self.form_depth = len(self.stack)
+        self.elements.append((tag, attrs, self.form_depth is not None))
+        if tag not in ("input", "meta", "br", "img", "path"):
+            self.stack.append(tag)
+
+    def handle_endtag(self, tag):
+        if tag in self.stack:
+            while self.stack.pop() != tag:
+                pass
+        if self.form_depth is not None and len(self.stack) <= self.form_depth:
+            self.form_depth = None
+
+    def handle_data(self, data):
+        if self.stack and self.stack[-1] == "script":
+            self.scripts.append(data)
+        elif not self.stack or self.stack[-1] != "style":
+            self.visible.append(data)
+
+
+@pytest.fixture(scope="module")
+def source():
+    return INDEX_HTML.read_text(encoding="utf-8")
+
+
+@pytest.fixture(scope="module")
+def page(source):
+    parsed = Page()
+    parsed.feed(source)
+    return parsed
+
+
+def find_testids(source):
+    return set(re.findall(r'data-testid"?\s*[:=]\s*"([a-z0-9-]+)"', source))
+
+
+def test_every_contract_testid_is_present(source):
+    missing = [t for t in REQUIRED_TESTIDS if t not in find_testids(source)]
+
+    assert missing == []
+
+
+def test_mode_switch_and_old_blocked_item_testids_are_gone(source):
+    assert [t for t in GONE_TESTIDS if t in find_testids(source)] == []
+
+
+def test_page_never_parses_strings_as_html(source):
+    for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
+        assert sink not in source
+    assert "textContent" in source
+
+
+def test_no_dev_login_jwt_or_old_view_names(source):
+    for word in ("/dev/login", "JWT", "demo-100"):
+        assert word not in source
+    assert re.findall(r"P[1-7]", source) == []
+
+
+def test_thread_id_is_never_visible_text(page):
+    visible = "".join(page.visible)
+
+    assert "thread_id" not in visible
+    assert "sub" not in visible.lower().split()
+
+
+def test_login_has_only_username_and_empty_password(page):
+    inputs = [attrs for tag, attrs, in_login in page.elements if tag == "input" and in_login]
+
+    assert [a.get("data-testid") for a in inputs] == ["login-username", "login-password"]
+    assert inputs[1].get("type") == "password"
+    assert all("value" not in a for a in inputs)
+
+
+def test_only_contract_routes_are_fetched(page):
+    script = "".join(page.scripts)
+    paths = set(re.findall(r'"(/[a-z/]*)"', script))
+
+    assert paths - CONTRACT_PATHS == set()
+    assert CONTRACT_PATHS - paths == set()
+
+
+def test_draft_key_texts_are_present(source):
+    assert [t for t in KEY_TEXTS if t not in source] == []
+
+
+def test_my_issues_shows_names_never_subs(page):
+    script = "".join(page.scripts)
+
+    visible = "".join(page.visible)
+
+    assert "負責人" in visible
+    assert "建立者" in visible
+    assert "i.assignee_name" in script
+    assert "i.reporter_name" in script
+    assert re.findall(r"i\.(?:assignee|reporter)\b(?!_)", script) == []
+
+
+def test_examples_fill_the_contract_fixtures(page):
+    script = "".join(page.scripts)
+
+    assert "12/2 電商平台週會" in script
+    assert "王小明：優惠券折抵算錯那張修好了，可以結了。" in script
+    assert "12/4 需求討論" in script
+    assert "<img src=x onerror=alert(1)>" in script
+    assert "購物車頁載入過慢那張先撤掉" in script
