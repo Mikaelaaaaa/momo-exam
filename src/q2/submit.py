@@ -1,22 +1,34 @@
 import sqlite3
 
 from q2.domain import Fields, ItemResult, SubmitResult
-from q2.store import STATUSES, IssueNotFound, VersionConflict
+from q2.store import STATUSES, AlreadyClaimed, IssueNotFound, ReplayConflict, VersionConflict, digest
 from q2.tools import PermissionDenied
 
+TITLE_MAX = 200
 
 def apply_submission(proposal, submission, tools, users, thread_id):
     """Recheck every submitted line and write the enabled ones that pass. Returns a SubmitResult with status "submitted".
 
     `proposal` is the stored Proposal, `submission` the untrusted Submission. A line whose index is not on the card,
-    whose issue_id differs from the card's, whose status or assignee is invalid, or that the caller may no longer
+    whose issue_id differs from the card's, whose title is blank after strip() or longer than TITLE_MAX, whose status or assignee is invalid, or that the caller may no longer
     update is "blocked" with a reason. A version change is "blocked" with reason 工單已被修改. A store error is
     "failed" with error_type. Each write uses the idempotency key f"{thread_id}:{index}", so a retry after a crash
-    does not write a line twice. The written values are exactly the submitted ones. Never calls the model.
+    does not write a line twice; a key already used for different content is "blocked" with reason 已用不同內容寫入.
+    The written values are exactly the submitted ones, and a written line reports the fields of the stored row.
+    Never calls the model.
+
+    The submission first claims thread_id in the store. When the thread was already claimed by a submission with
+    different content, every submitted line is "blocked" with reason 這張卡已在送出中或已送出 and nothing is written;
+    the same content claims again, so a retry after a crash finishes through the idempotency keys.
 
     A card line the submission leaves out is reported "disabled" and not written: there are no submitted values for
     it, and writing the card's own values would write something the user never sent.
     """
+    try:
+        tools.store.claim(thread_id, digest(submission.model_dump(mode="json")))
+    except AlreadyClaimed:
+        return SubmitResult(status="submitted", results=[
+            _result(line.index, line.issue_id, "blocked", reason="這張卡已在送出中或已送出") for line in submission.items])
     card = {item.index: item for item in proposal.items}
     seen = set()
     results = []
@@ -40,6 +52,10 @@ def _apply_line(item, line, tools, users, idem_key):
         return _result(item.index, item.issue_id, "disabled")
     if line.issue_id != item.issue_id:
         return _result(item.index, item.issue_id, "blocked", reason="工單編號與卡片不符")
+    if not line.title.strip():
+        return _result(item.index, item.issue_id, "blocked", reason="title 不可空白")
+    if len(line.title) > TITLE_MAX:
+        return _result(item.index, item.issue_id, "blocked", reason=f"title 超過 {TITLE_MAX} 字：{len(line.title)}")
     if line.status not in STATUSES:
         return _result(item.index, item.issue_id, "blocked", reason=f"status 不是可選的狀態：{line.status}")
     if line.assignee not in users:
@@ -54,9 +70,12 @@ def _apply_line(item, line, tools, users, idem_key):
         return _result(item.index, item.issue_id, "blocked", reason="不在你的範圍")
     except VersionConflict:
         return _result(item.index, item.issue_id, "blocked", reason="工單已被修改")
+    except ReplayConflict:
+        return _result(item.index, item.issue_id, "blocked", reason="已用不同內容寫入")
     except sqlite3.Error as e:
         return _result(item.index, item.issue_id, "failed", reason="寫入失敗", error_type=type(e).__name__)
-    return _result(item.index, written["issue_id"], "written", fields=fields)
+    stored = Fields(title=written["title"], assignee=written["assignee"], status=written["status"])
+    return _result(item.index, written["issue_id"], "written", fields=stored)
 
 
 def _result(index, issue_id, outcome, reason=None, fields=None, error_type=None):

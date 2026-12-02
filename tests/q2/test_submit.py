@@ -1,4 +1,6 @@
 import sqlite3
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from langgraph.checkpoint.sqlite import SqliteSaver
@@ -28,6 +30,20 @@ class CrashAfterFirstCreate:
         if self.creates == 1:
             raise RuntimeError("service went down")
         self.creates += 1
+        return self.inner.create(*args)
+
+
+class SlowCreate:
+    """Store whose creates take a while, so two submits of one card overlap."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+    def create(self, *args):
+        time.sleep(0.1)
         return self.inner.create(*args)
 
 
@@ -167,6 +183,35 @@ def test_invalid_field_is_blocked_naming_field_and_value(store, tools, users, fi
     assert len(store.all()) == 13
 
 
+@pytest.mark.parametrize("title, reason", [
+    ("", "title 不可空白"),
+    ("   ", "title 不可空白"),
+    ("長" * 201, "title 超過 200 字：201"),
+])
+def test_bad_title_is_blocked_and_other_line_still_written(store, tools, users, title, reason):
+    proposal = creates_card()
+    result = apply_submission(proposal, send_all(proposal, {0: {"title": title}}), tools, users, THREAD)
+
+    got = by_index(result)
+    assert got[0].outcome == "blocked"
+    assert got[0].reason == reason
+    assert got[1].outcome == "written"
+    assert len(store.all()) == 13
+    assert title not in titles(store)
+    assert "訂單匯出 CSV" in titles(store)
+
+
+def test_title_of_exactly_200_chars_is_written_as_submitted(store, tools, users):
+    title = " " + "長" * 199
+    proposal = creates_card()
+    result = apply_submission(proposal, send_all(proposal, {0: {"title": title}}), tools, users, THREAD)
+
+    line = by_index(result)[0]
+    assert line.outcome == "written"
+    assert store.get(line.issue_id)["title"] == title
+    assert line.fields.title == title
+
+
 @pytest.mark.parametrize("issue_id", ["ISSUE-6", "ISSUE-99"])
 def test_update_outside_scope_at_write_time_is_blocked(store, tools, users, issue_id):
     proposal = card(update_item(0, issue_id, "金流退款 API 逾時", "u1005", "done"))
@@ -232,6 +277,80 @@ def test_retry_after_crash_midway_does_not_duplicate(store, users):
     assert len(store.all()) == 14
     assert titles(store).count("結帳頁加上發票載具欄位") == 1
     assert titles(store).count("訂單匯出 CSV") == 1
+
+
+def stored_fields(store, issue_id):
+    row = store.get(issue_id)
+    return Fields(title=row["title"], assignee=row["assignee"], status=row["status"])
+
+
+def test_identical_retry_after_crash_reports_the_stored_rows(store, users):
+    proposal = creates_card()
+    with pytest.raises(RuntimeError):
+        apply_submission(proposal, send_all(proposal), IssueTools(CrashAfterFirstCreate(store), "u1001"),
+                         users, THREAD)
+
+    result = apply_submission(proposal, send_all(proposal), IssueTools(store, "u1001"), users, THREAD)
+
+    for line in result.results:
+        assert line.outcome == "written"
+        assert line.fields == stored_fields(store, line.issue_id)
+
+
+def test_retry_after_crash_with_edited_title_writes_nothing_new(store, users):
+    proposal = creates_card()
+    with pytest.raises(RuntimeError):
+        apply_submission(proposal, send_all(proposal), IssueTools(CrashAfterFirstCreate(store), "u1001"),
+                         users, THREAD)
+    before = store.all()
+
+    edited = send_all(proposal, {0: {"title": "結帳頁加上手機條碼欄位"}})
+    result = apply_submission(proposal, edited, IssueTools(store, "u1001"), users, THREAD)
+
+    assert [r.outcome for r in result.results] == ["blocked", "blocked"]
+    assert all(r.reason == "這張卡已在送出中或已送出" for r in result.results)
+    assert store.all() == before
+
+
+def test_key_already_written_with_other_content_is_blocked(store, tools, users):
+    tools.create_issue({"title": "結帳頁加上發票載具欄位", "assignee": "u1002", "status": "todo"}, f"{THREAD}:0")
+    before = titles(store)
+    proposal = creates_card()
+
+    result = apply_submission(proposal, send_all(proposal, {0: {"title": "結帳頁加上手機條碼欄位"}}),
+                              tools, users, THREAD)
+
+    got = by_index(result)
+    assert got[0].outcome == "blocked"
+    assert got[0].reason == "已用不同內容寫入"
+    assert got[1].outcome == "written"
+    assert "結帳頁加上手機條碼欄位" not in titles(store)
+    assert titles(store) == [*before, "訂單匯出 CSV"]
+
+
+def test_same_thread_twice_with_updates_writes_once(store, tools, users):
+    proposal = m1_card()
+    first = apply_submission(proposal, send_all(proposal), tools, users, THREAD)
+    second = apply_submission(proposal, send_all(proposal), tools, users, THREAD)
+
+    assert second == first
+    assert store.get("ISSUE-2")["version"] == 2
+    assert store.get("ISSUE-1")["version"] == 2
+
+
+def test_concurrent_submits_of_one_card_write_one_set(store, users):
+    proposal = creates_card()
+    tools = IssueTools(SlowCreate(store), "u1001")
+    edited = send_all(proposal, {0: {"title": "結帳頁加上手機條碼欄位"}})
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        runs = [pool.submit(apply_submission, proposal, s, tools, users, THREAD) for s in (send_all(proposal), edited)]
+        results = [run.result() for run in runs]
+
+    outcomes = sorted([r.outcome for r in result.results] for result in results)
+    assert outcomes == [["blocked", "blocked"], ["written", "written"]]
+    loser = next(result for result in results if result.results[0].outcome == "blocked")
+    assert all(r.reason == "這張卡已在送出中或已送出" for r in loser.results)
+    assert len(store.all()) == 14
 
 
 def test_store_error_marks_line_failed_with_error_type(store, users):
