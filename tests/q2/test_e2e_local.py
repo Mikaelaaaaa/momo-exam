@@ -1,4 +1,5 @@
 """Starts the real service with uvicorn on a free localhost port and drives it over HTTP with the mock model."""
+import hashlib
 import json
 import os
 import secrets
@@ -138,6 +139,20 @@ def post_together(url, calls):
         return [f.result() for f in futures]
 
 
+def request_after(barrier, method, url, body, headers):
+    """Send one request once every thread has reached the barrier."""
+    barrier.wait()
+    return httpx.request(method, url, json=body, headers=headers, timeout=30)
+
+
+def request_together(calls):
+    """Send each (method, url, body, headers) of `calls` from its own thread at the same moment."""
+    barrier = threading.Barrier(len(calls))
+    with ThreadPoolExecutor(len(calls)) as pool:
+        futures = [pool.submit(request_after, barrier, *call) for call in calls]
+        return [f.result() for f in futures]
+
+
 def audit_lines(log_path):
     lines = []
     for raw in log_path.read_text(encoding="utf-8").splitlines():
@@ -146,6 +161,28 @@ def audit_lines(log_path):
             if "request_id" in entry:
                 lines.append(entry)
     return lines
+
+
+def wait_for_audit(log_path, skip, key, value):
+    """The audit lines after the first `skip` whose `key` equals `value`, waiting up to 5s for at least one, since
+    the line is written after the response is sent."""
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        found = [e for e in audit_lines(log_path)[skip:] if e.get(key) == value]
+        if found:
+            return found
+        time.sleep(0.1)
+    raise AssertionError(f"no audit line with {key}={value!r}:\n{log_path.read_text(encoding='utf-8')[-2000:]}")
+
+
+def request_card(base, headers, text):
+    r = httpx.post(f"{base}/requests", json={"text": text}, headers=headers, timeout=30)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def submit_body(proposal, status):
+    return {"items": [{**line, "status": status} for line in send_all(proposal)]}
 
 
 def test_full_flow_then_meeting_instructions_have_no_effect(fresh_server):
@@ -170,18 +207,24 @@ def test_full_flow_then_meeting_instructions_have_no_effect(fresh_server):
     assert changed == set()
 
 
-def test_r1_1_token_without_dept_is_401_and_makes_no_card(service):
+@pytest.mark.parametrize("missing", ["dept", "roles"])
+def test_r1_1_r2_7_token_without_dept_or_roles_is_401_with_no_card_and_no_model_call(service, missing):
     server = service["base"]
     cards_before = my_cards(server, login(server, "u1001"))
+    skip = len(audit_lines(service["log"]))
     now = int(time.time())
-    token = jwt.encode({"sub": "u1001", "roles": ["engineer"], "aud": "meeting-agent", "iat": now, "exp": now + 600},
-                       service["secret"], algorithm="HS256")
+    claims = {"sub": "u1001", "dept": "engineering", "roles": ["engineer"], "aud": "meeting-agent", "iat": now,
+              "exp": now + 600}
+    del claims[missing]
+    token = jwt.encode(claims, service["secret"], algorithm="HS256")
 
     r = httpx.post(f"{server}/requests", json={"text": "把 ISSUE-2 改成已完成"},
                    headers={"Authorization": f"Bearer {token}"}, timeout=30)
 
     assert r.status_code == 401, r.text
     assert my_cards(server, login(server, "u1001")) == cards_before
+    rejected = [e for e in wait_for_audit(service["log"], skip, "status", 401) if e["path"] == "/requests"]
+    assert [e["model_calls"] for e in rejected] == [0]
 
 
 def test_r1_2_blank_title_line_is_blocked_and_the_rest_written(server):
@@ -271,6 +314,20 @@ def test_r1_7_p5_withdraw_example_withdraws_issue_2(server):
     assert my_issues(server, me)["ISSUE-2"]["status"] == "withdrawn"
 
 
+def test_r3_1_name_as_assignee_is_blocked_and_the_rest_is_proposed(server):
+    me = login(server, "u1001")
+
+    r = httpx.post(f"{server}/meetings", json={"text": meeting("m6-names")}, headers=me, timeout=30)
+    assert r.status_code == 201, r.text
+    proposal = r.json()["proposal"]
+
+    [blocked] = proposal["blocked"]
+    assert blocked["source"] == "王小明：新開一張單「商品頁加上分享按鈕」，給李美玲負責。"
+    assert blocked["reason"] == "不合 schema：assignee 不是已知的使用者"
+    assert [(i["action"], i["fields"]) for i in proposal["items"]] == [
+        ("create", {"title": "會員頁顯示點數餘額", "assignee": "u1001", "status": "todo"})]
+
+
 def test_r1_8_concurrent_requests_each_log_their_own_model_call(service):
     server = service["base"]
     calls = [("把 ISSUE-5 改成進行中", login(server, "u1003")), ("把 ISSUE-7 改成進行中", login(server, "u1005"))]
@@ -287,3 +344,61 @@ def test_r1_8_concurrent_requests_each_log_their_own_model_call(service):
         mine = [e for e in audit_lines(service["log"]) if e["path"] == "/requests" and e["thread_id"] in thread_ids]
     assert len(mine) == 2, service["log"].read_text(encoding="utf-8")[-2000:]
     assert [e["model_calls"] for e in mine] == [1, 1]
+
+
+def test_r2_2_concurrent_submits_with_different_content_return_one_result_and_write_once(server):
+    me = login(server, "u1003")
+    version_before = my_issues(server, me)["ISSUE-12"]["version"]
+    card = request_card(server, me, "把 ISSUE-12 改成進行中")
+    url = f"{server}/cards/{card['thread_id']}/submit"
+
+    responses = request_together([("POST", url, submit_body(card["proposal"], "in_progress"), me),
+                                  ("POST", url, submit_body(card["proposal"], "done"), me)])
+
+    assert [r.status_code for r in responses] == [200, 200], [r.text for r in responses]
+    first, second = (r.json() for r in responses)
+    assert first == second
+    assert [x["outcome"] for x in first["results"]] == ["written"]
+    issue = my_issues(server, me)["ISSUE-12"]
+    assert issue["version"] == version_before + 1
+    assert issue["status"] == first["results"][0]["fields"]["status"]
+
+
+def test_r2_2_cancel_during_submit_agrees_with_the_card(server):
+    me = login(server, "u1004")
+    version_before = my_issues(server, me)["ISSUE-10"]["version"]
+    card = request_card(server, me, "把 ISSUE-10 改成進行中")
+    card_url = f"{server}/cards/{card['thread_id']}"
+
+    submitted, cancelled = request_together([
+        ("POST", f"{card_url}/submit", submit_body(card["proposal"], "in_progress"), me),
+        ("POST", f"{card_url}/cancel", None, me)])
+
+    status = httpx.get(card_url, headers=me).json()["status"]
+    # Which request wins the race is up to the server; whichever it is, the responses must match the stored card.
+    assert cancelled.status_code in (200, 409), cancelled.text
+    if cancelled.status_code == 200:
+        assert cancelled.json()["status"] == status
+    else:
+        assert status == "submitted"
+    if submitted.status_code == 200:
+        assert submitted.json()["status"] == status
+    written = my_issues(server, me)["ISSUE-10"]["version"] - version_before
+    assert written == (1 if status == "submitted" else 0)
+
+
+@pytest.mark.parametrize("variant", ["trailing_newline", "crlf"])
+def test_r2_5_paste_differing_only_in_whitespace_returns_the_same_card_without_a_model_call(service, variant):
+    server = service["base"]
+    me = login(server, "u1002")
+    text = meeting("m1-weekly")
+    again = text + "\n" if variant == "trailing_newline" else text.replace("\n", "\r\n")
+    first = httpx.post(f"{server}/meetings", json={"text": text}, headers=me, timeout=30)
+    assert first.status_code in (200, 201), first.text
+
+    r = httpx.post(f"{server}/meetings", json={"text": again}, headers=me, timeout=30)
+
+    assert r.status_code == 200, r.text
+    assert r.json()["thread_id"] == first.json()["thread_id"]
+    digest = hashlib.sha256(again.encode("utf-8")).hexdigest()
+    assert [e["model_calls"] for e in wait_for_audit(service["log"], 0, "meeting_sha256", digest)] == [0]
