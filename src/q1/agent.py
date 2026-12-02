@@ -55,6 +55,12 @@ def check_order_id(order_id):
         raise ToolError(f"訂單編號格式錯誤：{order_id!r}，應為一個大寫字母加 4 位數字")
 
 
+def ttl_minutes(seconds):
+    if seconds <= 0 or seconds % 60:
+        raise ValueError(f"CANCEL_TTL_SECONDS must be a positive multiple of 60, got {seconds!r}")
+    return seconds // 60
+
+
 class ToolBox:
     """Tools the model may call. The customer comes from the verified JWT, never from tool arguments."""
 
@@ -72,13 +78,14 @@ class ToolBox:
 
     def cancel_order(self, order_id):
         check_order_id(order_id)
+        minutes = ttl_minutes(CANCEL_TTL_SECONDS)
         try:
             code = self.store.create_pending_cancel(
                 self.customer_id, order_id, self.now + CANCEL_TTL_SECONDS)
         except CancelError as e:
             raise ToolError(str(e)) from e
         return {"confirm_code": code,
-                "message": f"已建立取消申請，訂單 {order_id} 尚未取消。請客人在 {CANCEL_TTL_SECONDS // 60} 分鐘內用確認碼確認。"}
+                "message": f"已建立取消申請，訂單 {order_id} 尚未取消。請客人在 {minutes} 分鐘內用確認碼確認。"}
 
 
 # The whitelist: tool name to the argument names its schema allows. Only these names reach ToolBox.

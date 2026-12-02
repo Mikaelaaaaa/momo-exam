@@ -104,6 +104,14 @@ def test_cancel_message_follows_ttl_constant(store, monkeypatch):
     assert expires_at(store, result["confirm_code"]) == NOW + 300
 
 
+def test_ttl_not_whole_minutes_is_rejected(store, monkeypatch):
+    monkeypatch.setattr("q1.agent.CANCEL_TTL_SECONDS", 90)
+
+    with pytest.raises(ValueError, match="90"):
+        request_cancel(store, "A1001")
+    assert store.conn.execute("SELECT COUNT(*) FROM pending_cancels").fetchone()[0] == 0
+
+
 def test_model_cannot_confirm_by_itself(store):
     result = request_cancel(store, "A1001", extra={"confirmed": True})
 
