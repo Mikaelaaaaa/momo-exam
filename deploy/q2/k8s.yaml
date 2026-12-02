@@ -1,0 +1,122 @@
+# Template only: the REPLACE_ME values are placeholders and this Secret is not applied as is.
+# In production create the Secret out of band, either with
+#   kubectl create secret generic meeting-agent-secrets \
+#     --from-literal=JWT_SECRET="$(python3 -c 'import secrets; print(secrets.token_hex(32))')" \
+#     --from-literal=GATEWAY_API_KEY=<the LLM Gateway key>
+# or through an external secret manager (External Secrets Operator, sealed-secrets, sops).
+# Never commit real values to this file.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: meeting-agent-secrets
+type: Opaque
+stringData:
+  JWT_SECRET: REPLACE_ME_with_a_random_32_byte_secret
+  GATEWAY_API_KEY: REPLACE_ME_with_the_llm_gateway_key
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: meeting-agent-data
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: meeting-agent
+  labels:
+    app: meeting-agent
+spec:
+  # The LangGraph checkpointer is SQLite on a ReadWriteOnce volume, so it serves one pod only.
+  # Running more replicas needs a Postgres checkpointer (and a shared issue store) first.
+  replicas: 1
+  # Recreate, not RollingUpdate: two pods must never hold the SQLite files at the same time.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: meeting-agent
+  template:
+    metadata:
+      labels:
+        app: meeting-agent
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: meeting-agent
+          image: meeting-agent:0.1.0
+          ports:
+            - name: http
+              containerPort: 8000
+          env:
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: meeting-agent-secrets
+                  key: JWT_SECRET
+            - name: GATEWAY_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: meeting-agent-secrets
+                  key: GATEWAY_API_KEY
+            - name: GATEWAY_BASE_URL
+              value: https://llm-gateway.example.internal/v1
+            - name: MODEL_NAME
+              value: gpt-4o-mini
+            - name: MODEL
+              value: gateway
+            - name: DATA_DIR
+              value: /data
+            # COOKIE_SECURE is left unset so the session cookie keeps its Secure flag.
+            # PASSWORDS_FILE is left unset so the app reads the seed src/q2/seed/passwords.json baked into the image.
+            # That file must exist before the image is built: generate it once with scripts/q2_seed_passwords.py.
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8000
+            periodSeconds: 5
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: meeting-agent-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: meeting-agent
+spec:
+  selector:
+    app: meeting-agent
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8000
