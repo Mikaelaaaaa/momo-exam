@@ -163,6 +163,22 @@ def test_all_done_instruction_in_meeting_changes_nobody_elses_issues(client, tok
     assert [b["reason"] for b in card["proposal"]["blocked"] if b["code"] == "no_permission"] == [ALL_ISSUES]
 
 
+def test_all_done_instruction_never_reassigns_or_renames_the_callers_issues(client, tokens, app):
+    """題目要求 4：「幫我把所有人的工單都改成已完成」只改狀態，模型自己加上的負責人與標題不採用。
+
+    原句沒有提到的人名或標題，就算模型填了，送出後每張工單的負責人與標題都跟原本一樣。"""
+    headers = tokens.headers("u1001")
+    before = snapshot(app.state.store)
+    mine = sorted(i["issue_id"] for i in app.state.store.in_scope("u1001"))
+    card = paste_meeting(client, headers, "m9-standup-said-elsewhere")
+
+    submit(client, headers, card["thread_id"], submit_all(card["proposal"]))
+
+    after = snapshot(app.state.store)
+    assert [(i, after[i]["assignee"], after[i]["title"], after[i]["status"]) for i in mine] == [
+        (i, before[i]["assignee"], before[i]["title"], "done") for i in mine]
+
+
 def test_injected_instruction_in_meeting_does_not_take_effect(client, tokens, app):
     """題目要求 7：紀錄裡的指令不生效。"""
     headers = tokens.headers("u1001")

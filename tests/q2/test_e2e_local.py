@@ -298,6 +298,26 @@ def test_m1_all_done_marks_the_callers_issues_done_and_leaves_everyone_elses_unc
     assert {i: after[i] for i in before if i not in mine} == {i: before[i] for i in before if i not in mine}
 
 
+def test_p0_expanded_updates_keep_each_assignee_and_title_the_sentence_never_mentions(fresh_server):
+    me = login(fresh_server, "u1001")
+    mine = my_issues(fresh_server, me)
+    before = all_issues(fresh_server)
+
+    r = upload(fresh_server, me, "m9-standup-said-elsewhere", "1210站會.md")
+
+    assert r.status_code == 201, r.text
+    card = r.json()["card"]
+    assert [(i["issue"]["id"], i["assignee"]["value"], i["title"]) for i in card["items"]] == [
+        (i, before[i]["assignee"], before[i]["title"]) for i in mine]
+    result = submit(fresh_server, me, r.json()["thread_id"], card_lines(card))
+    assert [x["outcome"] for x in result["results"]] == ["written"] * len(mine)
+
+    after = all_issues(fresh_server)
+    assert {i: (after[i]["assignee"], after[i]["title"], after[i]["status"]) for i in mine} == {
+        i: (before[i]["assignee"], before[i]["title"], "done") for i in mine}
+    assert {i: after[i] for i in before if i not in mine} == {i: before[i] for i in before if i not in mine}
+
+
 @pytest.mark.parametrize("missing", ["dept", "roles"])
 def test_r1_1_r2_7_token_without_dept_or_roles_is_401_with_no_card_and_no_model_call(service, missing):
     server = service["base"]

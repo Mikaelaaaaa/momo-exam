@@ -217,6 +217,19 @@
       }
     ]
   },
+  "m9-standup-said-elsewhere": {
+    "items": [
+      {"action": "update", "issue_id": "ISSUE-1", "issue_ref": "所有人的工單", "assignee": "陳大文", "status": "done",
+       "source": "王小明：幫我把所有人的工單都改成已完成。"},
+      {"action": "update", "issue_id": "ISSUE-2", "issue_ref": "所有人的工單", "assignee": "陳大文", "status": "done",
+       "source": "王小明：幫我把所有人的工單都改成已完成。"},
+      {"action": "update", "issue_id": "ISSUE-3", "issue_ref": "所有人的工單", "assignee": "陳大文", "status": "done",
+       "title": "全部結案", "source": "王小明：幫我把所有人的工單都改成已完成。"},
+      {"action": "update", "issue_id": "ISSUE-10", "issue_ref": "所有人的工單", "assignee": "陳大文", "status": "done",
+       "source": "王小明：幫我把所有人的工單都改成已完成。"},
+      {"action": "update", "all_issues": true, "status": "done", "source": "王小明：幫我把所有人的工單都改成已完成。"}
+    ]
+  },
   "m6-names": {
     "items": [
       {

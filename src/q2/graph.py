@@ -50,6 +50,12 @@ def error_code(error):
     return "missing_fields" if all(e["type"] == "missing" for e in error.errors()) else "invalid_value"
 
 
+def spoken_words(source):
+    """The sentence without its 「名字：」 speaker prefix (full-width colon), or the whole line when it has none."""
+    _, mark, words = source.partition("：")
+    return words if mark else source
+
+
 def speaker_is_caller(source, sub, users):
     """True when the line has no 「名字：」 prefix (full-width colon), or its name resolves to the caller alone."""
     name, mark, _ = source.partition("：")
@@ -98,6 +104,14 @@ def resolve_item(item, kind, issues, scope_ids, users):
     if found is not None and found.issue["issue_id"] not in scope_ids:
         return "blocked", blocked_line(ref.strip() if found.method == "id" else None, item, OUT_OF_SCOPE,
                                        "no_permission")
+    if found is not None:
+        # The model may fill an update's assignee or title from elsewhere in the text (a whole meeting reassigned to
+        # whoever spoke next), so an update keeps only what its own sentence says.
+        words = spoken_words(item["source"])
+        if item["assignee"] is not None and item["assignee"] not in words:
+            item = {**item, "assignee": None}
+        if item["title"] is not None and item["title"] not in words:
+            item = {**item, "title": None}
     if found is None and item["title"] is None:
         return "blocked", schema_blocked(item, "create 缺少 title", "missing_fields")
     if found is None and item["status"] is None:

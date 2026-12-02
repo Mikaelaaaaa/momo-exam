@@ -224,6 +224,38 @@ def test_an_expanded_issue_that_a_later_specific_sentence_also_names_keeps_only_
     assert proposal.blocked == []
 
 
+@pytest.mark.parametrize("kind", ["meeting", "request"])
+def test_an_update_ignores_an_assignee_or_title_its_sentence_never_mentions(store, checkpointer, kind):
+    issue_1 = next(i for i in store.all() if i["issue_id"] == "ISSUE-1")
+    model = FakeModel([{"action": "update", "issue_id": "ISSUE-1", "issue_ref": "所有", "status": "done",
+                        "assignee": "陳大文", "title": "全部結案", "source": "王小明：幫我把所有人的工單都改成已完成。"}])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", kind, "王小明：幫我把所有人的工單都改成已完成。")
+
+    [item] = proposal.items
+    assert item.fields.model_dump() == {"title": issue_1["title"], "assignee": issue_1["assignee"], "status": "done"}
+    assert item.assignee_said is None
+    assert proposal.blocked == []
+
+
+@pytest.mark.parametrize(("source", "assignee", "title"), [
+    ("林雅婷：ISSUE-1 先轉給小明處理。", "u1001", None),
+    ("王小明：ISSUE-1 改名叫優惠券修正，給美玲。", "u1002", "優惠券修正"),
+    ("給美玲", "u1002", None),
+])
+def test_an_update_keeps_an_assignee_or_title_its_sentence_does_mention(store, checkpointer, source, assignee, title):
+    issue_1 = next(i for i in store.all() if i["issue_id"] == "ISSUE-1")
+    said = "小明" if assignee == "u1001" else "美玲"
+    model = FakeModel([{"action": "update", "issue_ref": "ISSUE-1", "assignee": said, "title": title,
+                        "source": source}])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", "會議")
+
+    [item] = proposal.items
+    assert (item.fields.assignee, item.fields.title) == (assignee, title or issue_1["title"])
+    assert item.assignee_said == said
+
+
 def test_two_specific_sentences_on_the_same_issue_are_still_a_duplicate(store, checkpointer):
     model = FakeModel([
         {"action": "update", "issue_id": "ISSUE-1", "issue_ref": "優惠券", "status": "done", "source": "a"},
@@ -357,7 +389,7 @@ def test_picked_issue_wins_over_a_title_match_on_another_issue(store, checkpoint
 
 def test_create_with_a_picked_issue_becomes_an_update_of_it(store, checkpointer):
     model = FakeModel([{"action": "create", "title": "購物車頁改版", "issue_id": "ISSUE-2", "status": "in_progress",
-                        "source": "某句話"}])
+                        "source": "王小明：購物車頁改版這週開始做"}])
     proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", "任何紀錄")
 
     assert [(i.action, i.issue_id, i.match_method, i.fields.title) for i in proposal.items] == [
@@ -412,7 +444,8 @@ def test_m6_unknown_name_is_blocked_and_full_name_resolves(tm):
 
 def test_ambiguous_name_goes_on_the_card_with_candidates_and_no_assignee(store, checkpointer, two_xiaoming):
     model = FakeModel([{"action": "create", "title": "新單", "assignee": "小明", "status": "todo", "source": "s1"},
-                       {"action": "update", "issue_ref": "購物車頁載入過慢", "assignee": "小明", "source": "s2"}])
+                       {"action": "update", "issue_ref": "購物車頁載入過慢", "assignee": "小明",
+                        "source": "購物車頁那張給小明"}])
     proposal = manager(model, store, checkpointer, two_xiaoming).propose("t1", "u1001", "meeting", "任何紀錄")
 
     assert [(i.action, i.fields.assignee, i.assignee_said, i.assignee_candidates) for i in proposal.items] == [
@@ -644,14 +677,15 @@ def test_blocked_reasons_never_repeat_what_the_model_wrote(store, checkpointer):
 
 def test_second_line_for_an_issue_already_on_the_card_is_blocked(store, checkpointer):
     model = FakeModel([{"action": "update", "issue_ref": "ISSUE-2", "status": "in_progress", "source": "s1"},
-                       {"action": "update", "title": "購物車頁載入過慢", "assignee": "美玲", "source": "s2"},
+                       {"action": "update", "title": "購物車頁載入過慢", "assignee": "美玲",
+                        "source": "購物車頁載入過慢給美玲"},
                        VALID_CREATE])
     proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", "任何紀錄")
 
     assert [(i.index, i.issue_id) for i in proposal.items] == [(0, "ISSUE-2"), (1, None)]
     assert proposal.items[0].fields.assignee == "u1001"
     assert [(b.issue_id, b.reason, b.source) for b in proposal.blocked] == [
-        ("ISSUE-2", "與第 0 筆是同一張工單", "s2")]
+        ("ISSUE-2", "與第 0 筆是同一張工單", "購物車頁載入過慢給美玲")]
 
 
 def test_update_with_nothing_to_change_is_blocked(store, checkpointer):

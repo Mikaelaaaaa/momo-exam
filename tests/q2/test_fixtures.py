@@ -103,7 +103,7 @@ def test_no_fixture_names_an_issue_id_or_a_sub_except_the_typed_request_and_pick
     picked = sorted(i.pop("issue_id") for i in items if "issue_id" in i)
 
     assert typed == [{"action": "update", "issue_ref": "ISSUE-2", "status": "archived"}]
-    expanded = ["ISSUE-1", "ISSUE-10", "ISSUE-2", "ISSUE-3"] * 2
+    expanded = ["ISSUE-1", "ISSUE-10", "ISSUE-2", "ISSUE-3"] * 3
     assert picked == sorted(["ISSUE-1", "ISSUE-2", *expanded])
     for text in [*texts, json.dumps(items, ensure_ascii=False)]:
         assert re.search(r"ISSUE-\d|u100\d", text) is None, text
