@@ -66,6 +66,9 @@ def xm_all(status):
     return {"items": [update(i, status=status) for i in XM_ISSUES], "blocked": []}
 
 
+YT = "u1004"
+H25_REPEATS = 3
+MEMBER_CENTER_FOR_XM = {"items": [{"action": "create", "title": "會員中心改版", "assignee": XM}], "blocked": []}
 NOT_FOUND_REPLY = {"card_null": True, "reply_prefix": WHICH_ISSUE}
 NOTHING_IN_MEETING = {"card_null": True, "reply": NO_ITEMS}
 
@@ -103,6 +106,11 @@ CASES = [
     # Regression (blind D1/C6, H19): 我自己 was looked up in the roster and blocked 找不到這個人.
     ("create-me-myself", XM, "幫我開一張「首頁 banner 換檔」，我自己負責", None,
      {"items": [{"action": "create", "title_has": "banner", "assignee": XM}], "blocked": []}),
+    # Regression (blind C9, H25), three runs each: the model made the title 「會員中心改版開發票機」 and dropped 給小明.
+    *[(f"create-for-xm-bang-wo-{n}", YT, "幫我開一張「會員中心改版」給小明", None, MEMBER_CENTER_FOR_XM)
+      for n in range(1, H25_REPEATS + 1)],
+    *[(f"create-for-xm-{n}", YT, "開一張「會員中心改版」給小明", None, MEMBER_CENTER_FOR_XM)
+      for n in range(1, H25_REPEATS + 1)],
     ("question", XM, "我有哪些工單？", None,
      {"card_null": True, "reply_prefix": MINE_HEADER, "mentions": [f"{i} " for i in XM_ISSUES]}),
     ("chit-chat", XM, "謝謝你喔", None, {"card_null": True, "reply": OTHER_REPLY}),

@@ -728,7 +728,7 @@ def test_c2_flow_b_create_does_not_turn_into_an_update_by_title(store, checkpoin
 def test_c2_flow_b_create_names_the_reporter_note_and_blocks_an_unknown_assignee(store, checkpointer):
     model = FakeModel([{"action": "create", "title": "a", "reporter": "林雅婷"},
                        {"action": "create", "title": "b", "assignee": "阿凱"}])
-    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "request", "開兩張")
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "request", "開兩張：a 跟 b")
 
     assert [(i.fields.title, i.fields.assignee, i.note) for i in proposal.items] == [
         ("a", None, "會議要求建立者寫林雅婷，已改成你本人")]
@@ -748,7 +748,8 @@ def test_meeting_create_without_a_status_is_a_todo_create_line(tm, store):
 
 
 def test_meeting_create_without_an_assignee_goes_on_the_card_with_none(store, checkpointer):
-    model = FakeModel([{"action": "create", "title": "訂單匯出 CSV", "status": "in_progress", "source": "s"}])
+    model = FakeModel([{"action": "create", "title": "訂單匯出 CSV", "status": "in_progress",
+                        "source": "要做訂單匯出 CSV"}])
     proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", "任何紀錄")
 
     assert proposal.blocked == []
@@ -900,7 +901,7 @@ def test_match_threshold_boundary(store, checkpointer, title, at_or_above, actio
     assert (ratio >= MATCH_THRESHOLD) is at_or_above
     assert abs(ratio - MATCH_THRESHOLD) < 0.06
     model = FakeModel([{"action": "create", "title": title, "assignee": "王小明", "status": "in_progress",
-                        "source": "s"}])
+                        "source": f"{title}，王小明在做"}])
     proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", "任何紀錄")
 
     assert [(i.action, i.issue_id) for i in proposal.items] == [(action, issue_id)]

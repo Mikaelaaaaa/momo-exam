@@ -179,6 +179,11 @@ def upload(page, name, content):
     expect(page.get_by_test_id("file-chip")).to_contain_text(name)
 
 
+def card_message(card):
+    """The assistant bubble shown right before the card: the card's `message` (H13) is there, not inside it."""
+    return card.locator("xpath=..").locator("xpath=preceding-sibling::*[1]")
+
+
 def line(card, index):
     return card.locator(f'[data-testid="card-line"][data-index="{index}"]')
 
@@ -232,7 +237,8 @@ def test_example_m1_maps_people_and_issues_edits_submits_and_survives_reload(pag
     expect(line(card, 3).get_by_test_id("card-line-issue")).to_have_value("ISSUE-3")
     expect(line(card, 4).get_by_test_id("card-line-issue")).to_have_value("ISSUE-10")
 
-    expect(card).to_contain_text("從會議紀錄找到 5 項待辦")
+    expect(card_message(card)).to_have_attribute("data-testid", "message-assistant")
+    expect(card_message(card)).to_contain_text("從會議紀錄找到 5 項待辦")
     expect(card.get_by_test_id("blocked-group")).to_have_count(0)
     expect(card).not_to_contain_text("沒有修改權限")
 

@@ -5,8 +5,9 @@ from q2 import audit
 from q2.domain import Classification, Kind, ModelOutputError, ProposedItems
 
 ITEM_FORMAT = (
-    "原文說撤回、撤掉、撤銷、封存、不做了、取消這張時，status 是 archived；"
-    "原文說開始弄了、在做時，status 是 in_progress；說做完了時，status 是 done；"
+    "原文說撤回、撤掉、撤銷、封存、先封存、不做了、取消這張、下季再做時，status 是 archived；"
+    "原文說開始弄了、在做時，status 是 in_progress；"
+    "說做完了、結案、結掉、可以結、可以關了、上線了、搞定時，status 是 done（結案不是封存）；"
     "只寫原文講的話，不要自己寫使用者代號或工單編號。"
     "assignee 與 reporter 的人名照原話，全名或去姓的名都可以（例如「小明」）；"
     "說話的人（會議紀錄裡是那一行開頭的發言者，使用者的要求裡是使用者自己）"
@@ -14,6 +15,9 @@ ITEM_FORMAT = (
     "assignee 只寫說話者以外被點名的人，沒有就不要寫；"
     "「幫我」只表示請助手代辦開單或修改，不決定負責人：同一句另外說了「我自己負責」「我來」「我接手」時 "
     "assignee_is_speaker 填 true，只有「幫我」而沒說誰負責時不要填；"
+    "「幫我」也不影響句中其他人名，「幫我開一張…給小明」的 assignee 照填「小明」；"
+    "create 的 title 只寫原文說的標題，原文用「」括起來時照抄括號裡的字，不要加字，"
+    "沒有「」時照抄原文裡連在一起的幾個字，不要改寫或重組；"
     "reporter 只在原文要求建立者是誰時才填。"
     "update 要填 issue_ref：issue_ref 用幾個字簡短描述指的是哪一張既有工單，不要抄整句，"
     "也不要寫工單編號，除非原文直接打了工單編號；"
