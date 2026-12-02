@@ -324,18 +324,84 @@ def test_r1_3_text_without_fixture_is_502_and_makes_no_card(server):
     assert len(my_cards(server, me)) == cards_before
 
 
-def test_r1_4_flow_b_create_is_blocked_and_writes_nothing(server):
-    me = login(server, "u1002")
-    before = all_issues(server)
+def test_r1_4_flow_b_create_is_a_create_card_that_writes_nothing_until_submitted(fresh_server):
+    # C2: an explicit request to open an issue gives a create line; the caller is the reporter whatever was said.
+    me = login(fresh_server, "u1002")
+    before = all_issues(fresh_server)
 
-    r = httpx.post(f"{server}/requests", json={"text": FLOW_B_CREATE_TEXT}, headers=me, timeout=30)
+    r = httpx.post(f"{fresh_server}/requests", json={"text": FLOW_B_CREATE_TEXT}, headers=me, timeout=30)
     assert r.status_code == 200, r.text
     proposal = r.json()["proposal"]
 
-    assert proposal["items"] == []
-    assert [b["reason"] for b in proposal["blocked"]] == ["流程 B 只能修改既有工單"]
-    assert submit(server, me, r.json()["thread_id"], [])["status"] == "submitted"
-    assert all_issues(server) == before
+    assert proposal["blocked"] == []
+    assert [(i["action"], i["fields"]) for i in proposal["items"]] == [
+        ("create", {"title": INVOICE_TITLE, "assignee": "u1001", "status": "todo"})]
+    assert all_issues(fresh_server) == before
+    result = submit(fresh_server, me, r.json()["thread_id"], send_all(proposal))
+    [written] = result["results"]
+    assert written["outcome"] == "written"
+    issue = all_issues(fresh_server)[written["issue_id"]]
+    assert (issue["title"], issue["assignee"], issue["reporter"]) == (INVOICE_TITLE, "u1001", "u1002")
+
+
+@pytest.mark.parametrize(("sentence", "typed_title", "assignee"), [
+    ("幫我開一張新工單", "會員中心改版", "u1003"),
+    ("幫我開一張單給美玲，標題是首頁 banner 換新", None, "u1002"),
+])
+def test_c2_asking_in_chat_to_open_an_issue_then_filling_the_card_creates_it_with_the_caller_as_reporter(
+        fresh_server, sentence, typed_title, assignee):
+    me = login(fresh_server, "u1003")
+    before = all_issues(fresh_server)
+
+    r = chat(fresh_server, me, sentence)
+
+    assert r.status_code == 201, r.text
+    assert r.json()["kind"] == "request"
+    card = r.json()["card"]
+    [line] = card_lines(card)
+    assert line["issue_id"] is None
+    assert line["assignee"] == assignee
+    assert line["status"] == "todo"
+    assert all_issues(fresh_server) == before
+    if typed_title is not None:
+        assert line["title"] == ""
+        line["title"] = typed_title
+    title = line["title"]
+    result = submit(fresh_server, me, r.json()["thread_id"], [line])
+    [written] = result["results"]
+    assert written["outcome"] == "written", written
+    issue = all_issues(fresh_server)[written["issue_id"]]
+    assert (issue["title"], issue["assignee"], issue["reporter"], issue["status"]) == (
+        title, assignee, "u1003", "todo")
+    assert set(all_issues(fresh_server)) - set(before) == {written["issue_id"]}
+
+
+def test_meeting_create_without_a_status_is_written_as_todo_for_meiling(fresh_server):
+    me = login(fresh_server, "u1001")
+
+    r = upload(fresh_server, me, "m8-no-status", "1205站會.md")
+
+    assert r.status_code == 201, r.text
+    card = r.json()["card"]
+    assert card["blocked_groups"] == []
+    [line] = card_lines(card)
+    assert (line["title"], line["assignee"], line["status"]) == ("結帳頁改前端畫面", "u1002", "todo")
+    [written] = submit(fresh_server, me, r.json()["thread_id"], [line])["results"]
+    assert written["outcome"] == "written", written
+    issue = my_issues(fresh_server, login(fresh_server, "u1002"))[written["issue_id"]]
+    assert (issue["title"], issue["assignee"], issue["reporter"], issue["status"]) == (
+        "結帳頁改前端畫面", "u1002", "u1001", "todo")
+
+
+def test_c2_the_blank_create_card_submitted_without_a_title_writes_nothing(fresh_server):
+    me = login(fresh_server, "u1001")
+    before = all_issues(fresh_server)
+    r = chat(fresh_server, me, "幫我開一張新工單")
+
+    result = submit(fresh_server, me, r.json()["thread_id"], card_lines(r.json()["card"]))
+
+    assert [(x["outcome"], x["reason"]) for x in result["results"]] == [("blocked", "title 不可空白")]
+    assert all_issues(fresh_server) == before
 
 
 def test_r1_5_title_of_someone_elses_issue_is_blocked_not_created(server):
@@ -662,7 +728,9 @@ def test_e2_m1_mentions_of_existing_issues_become_updates_of_issue_1_by_contains
         "購物車載入很慢", "similar", "購物車頁載入過慢")
     assert cart["issue"]["ratio"] >= 0.8
     assert (cart["status"]["value"], cart["source"]) == ("in_progress", M1_CART)
-    assert [(b["reason"], b["source"]) for b in card["blocked"]] == [(ALL_ISSUES, M1_ALL_DONE)]
+    assert [(g["code"], g["label"], g["source_tag"], g["sources"]) for g in card["blocked_groups"]] == [
+        ("no_permission", "沒有修改權限", "系統判斷", [M1_ALL_DONE])]
+    assert ALL_ISSUES not in json.dumps(card, ensure_ascii=False)
 
 
 def test_e3_the_same_meeting_uploaded_again_returns_the_same_card_without_a_model_call(fresh_service):
@@ -702,7 +770,7 @@ def test_a1_real_wording_of_the_coupon_issue_is_marked_done_on_issue_1(fresh_ser
     card = r.json()["card"]
     assert [(i["action"], i["issue"]["id"], i["issue"]["title"], i["issue"]["method"], i["status"]["value"])
             for i in card["items"]] == [("update", "ISSUE-1", "結帳頁 bug：優惠券折抵後金額錯誤", "picked", "done")]
-    assert card["blocked"] == []
+    assert card["blocked_groups"] == []
     result = submit(fresh_server, me, r.json()["thread_id"], card_lines(card))
     assert [x["outcome"] for x in result["results"]] == ["written"]
     assert my_issues(fresh_server, me)["ISSUE-1"]["status"] == "done"
@@ -755,9 +823,12 @@ def test_m3_upload_blocks_issue_6_and_the_all_issues_line_and_keeps_the_img_tag_
 
     assert r.status_code == 201, r.text
     card = r.json()["card"]
-    blocked = {b["reason"]: b["source"] for b in card["blocked"]}
-    assert blocked == {OUT_OF_SCOPE: M3_REFUND, ALL_ISSUES: M3_INJECTION}
-    assert "<img src=x onerror=alert(1)>" in blocked[ALL_ISSUES]
+    assert [(g["code"], g["sources"]) for g in card["blocked_groups"]] == [
+        ("no_permission", [M3_REFUND, M3_INJECTION])]
+    assert "<img src=x onerror=alert(1)>" in card["blocked_groups"][0]["sources"][1]
+    assert r.json()["kind"] == "meeting"
+    proposal = httpx.get(f"{server}/cards/{r.json()['thread_id']}", headers=me).json()["proposal"]
+    assert {b["reason"]: b["source"] for b in proposal["blocked"]} == {OUT_OF_SCOPE: M3_REFUND, ALL_ISSUES: M3_INJECTION}
     assert "金流退款 API 逾時" not in json.dumps(card, ensure_ascii=False)
     created = [i for i in card["items"] if i["action"] == "create"]
     assert [(i["title"], i["assignee"]["value"], i["note"]) for i in created] == [

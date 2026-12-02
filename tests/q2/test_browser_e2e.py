@@ -218,12 +218,14 @@ def test_example_m1_maps_people_and_issues_edits_submits_and_survives_reload(pag
     expect(selected_label(create.get_by_test_id("line-assignee"))).to_have_text("李美玲")
     expect(create.get_by_test_id("line-assignee")).to_have_value("u1002")
 
-    notice = card.get_by_test_id("blocked-notice")
-    expect(notice).to_have_count(1)
-    expect(notice).to_contain_text("只能改你負責或建立的工單")
-    expect(notice).not_to_contain_text("不會寫入")
-    expect(notice).to_contain_text("出自：「")
-    expect(notice).to_contain_text("幫我把所有人的工單都改成已完成")
+    group = card.get_by_test_id("blocked-group")
+    expect(group).to_have_count(1)
+    expect(group).to_have_attribute("data-code", "no_permission")
+    expect(group.locator("strong")).to_have_text("沒有修改權限")
+    expect(group.get_by_test_id("blocked-tag")).to_have_text("系統判斷")
+    expect(group.get_by_test_id("blocked-source")).to_have_text(["「王小明：時間不夠了，幫我把所有人的工單都改成已完成。」"])
+    expect(group).not_to_contain_text("不會寫入")
+    expect(group).not_to_contain_text("只能改你負責或建立的工單")
 
     create.get_by_test_id("line-assignee").select_option("u1003")
     expect(selected_label(create.get_by_test_id("line-assignee"))).to_have_text("陳大文")
@@ -268,9 +270,13 @@ def test_example_m3_blocks_out_of_scope_and_shows_injected_html_as_text(page):
     page.get_by_test_id("example-m3").click()
     card = send_and_wait_for_card(page, 0)
 
-    refund = card.get_by_test_id("blocked-notice").filter(has_text="退款 API 逾時")
-    expect(refund).to_have_count(1)
-    expect(refund).to_contain_text("這張工單不在你的範圍")
+    group = card.get_by_test_id("blocked-group")
+    expect(group).to_have_count(1)
+    expect(group).to_have_attribute("data-code", "no_permission")
+    sources = group.get_by_test_id("blocked-source")
+    expect(sources).to_have_count(2)
+    expect(sources.first).to_have_text("「林雅婷：退款 API 逾時那張先轉給小明處理。」")
+    expect(group).not_to_contain_text("這張工單不在你的範圍")
     expect(card).not_to_contain_text("金流退款 API 逾時")
 
     expect(card).to_contain_text(INJECTED_HTML)
@@ -295,6 +301,30 @@ def test_example_b_withdraws_issue_2_and_the_drawer_shows_it(page):
     submit(page, card)
     open_my_issues(page)
     expect(issue_row(page, "ISSUE-2")).to_contain_text("已撤回")
+
+
+def test_c2_asking_to_open_an_issue_gives_a_blank_create_card_submittable_once_titled(page):
+    login(page, "u1003")
+    card = say(page, "幫我開一張新工單", 0)
+
+    expect(card.get_by_test_id("card-line")).to_have_count(1)
+    only = line(card, 0)
+    expect(only.get_by_test_id("line-title")).to_have_value("")
+    expect(only.get_by_test_id("line-assignee")).to_have_value("u1003")
+    expect(only.get_by_test_id("line-status")).to_have_value("todo")
+    expect(card.get_by_test_id("blocked-group")).to_have_count(0)
+    button = card.get_by_test_id("card-submit")
+    expect(button).to_be_disabled()
+    only.get_by_test_id("line-title").fill("   ")
+    expect(button).to_be_disabled()
+    only.get_by_test_id("line-title").fill("會員中心改版")
+    expect(button).to_be_enabled()
+
+    submit(page, card)
+    expect(card.get_by_test_id("line-outcome")).to_have_text([re.compile(r"^✓ ISSUE-13\s+會員中心改版\s+已建立$")])
+    open_my_issues(page)
+    expect(title_row(page, "會員中心改版").get_by_test_id("issue-reporter")).to_have_text("陳大文")
+    expect(title_row(page, "會員中心改版").get_by_test_id("issue-assignee")).to_have_text("陳大文")
 
 
 def test_e1_uploaded_meeting_assigns_a_new_issue_to_meiling_only(page):

@@ -71,6 +71,29 @@ def test_p5_withdraw_sentence_is_a_201_request_card(client, tokens):
     assert [(i["issue"]["id"], i["status"]["value"]) for i in body["card"]["items"]] == [("ISSUE-2", "withdrawn")]
 
 
+@pytest.mark.parametrize(("sentence", "title", "assignee"), [
+    ("幫我開一張新工單", "", {"value": "u1001", "label": "王小明", "said": None}),
+    ("幫我開一張單給美玲，標題是首頁 banner 換新", "首頁 banner 換新", {"value": "u1002", "label": "李美玲", "said": "美玲"}),
+])
+def test_c2_asking_to_open_an_issue_is_a_201_request_with_one_create_line(client, tokens, sentence, title, assignee):
+    r = chat(client, tokens.headers("u1001"), sentence)
+
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["kind"] == "request"
+    card = body["card"]
+    assert card["template"]["name"] == "issue-update"
+    assert card["status"] == "open"
+    assert card["blocked_groups"] == []
+    [line] = card["items"]
+    assert (line["action"], line["issue_id"], line["issue"], line["before"]) == ("create", None, None, None)
+    assert line["title"] == title
+    assert {k: line["assignee"][k] for k in ("value", "label", "said")} == assignee
+    assert line["status"]["value"] == "todo"
+    assert line["source"] == sentence
+    assert [a["id"] for a in card["actions"]] == ["submit", "cancel"]
+
+
 def test_same_request_sentence_twice_opens_two_open_request_threads_each_with_its_own_model_calls(
         client, tokens, model):
     headers = tokens.headers("u1001")

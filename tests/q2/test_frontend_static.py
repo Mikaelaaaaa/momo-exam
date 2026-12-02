@@ -12,11 +12,11 @@ REQUIRED_TESTIDS = [
     "user-name", "my-issues-button", "logout", "my-issues-panel", "my-issue-row",
     "conversation", "message-user", "message-assistant", "result-message",
     "card", "card-line", "line-title", "line-assignee", "line-status", "line-toggle", "line-before", "line-outcome",
-    "blocked-notice", "blocked-source", "blocked-reason", "card-submit", "card-cancel",
+    "blocked-group", "blocked-tag", "blocked-source", "card-submit", "card-cancel",
     "composer-input", "composer-send", "loading", "error-message",
     "card-line-issue", "example-m1", "example-m3", "example-b", "file-input", "file-chip", "issue-reporter", "issue-assignee",
 ]
-GONE_TESTIDS = ["mode-meeting", "mode-request", "blocked-item"]
+GONE_TESTIDS = ["mode-meeting", "mode-request", "blocked-item", "blocked-notice", "blocked-reason"]
 CONTRACT_PATHS = {"/login", "/logout", "/me", "/conversation", "/issues/mine", "/chat",
                   "/cards/", "/card", "/submit", "/cancel"}
 KEY_TEXTS = ["確認卡", "送出", "取消", "出自：","對應工單：", "建立者固定是你", "我的工單", "登出", "試試看"]
@@ -122,6 +122,29 @@ def test_draft_key_texts_are_present(source):
 
 def test_blocked_lines_never_say_will_not_be_written(source):
     assert "不會寫入" not in source
+
+
+def test_blocked_groups_show_only_label_tag_and_sentences_never_the_reason(page):
+    script = "".join(page.scripts)
+
+    assert "card.blocked_groups" in script
+    assert re.findall(r"card\.blocked\b(?!_)", script) == []
+    assert '"data-code":g.code' in script
+    assert 'el("strong",{}, g.label)' in script
+    assert '"data-testid":"blocked-tag"}, g.source_tag)' in script
+    assert '"data-testid":"blocked-source"}, "「" + s + "」")' in script
+    assert re.findall(r"\bb\.reason\b|\bg\.reason\b|不合 schema", script) == []
+
+
+def test_submit_is_disabled_while_an_enabled_create_line_has_a_blank_title_or_no_assignee(page):
+    script = "".join(page.scripts)
+
+    assert "submit.disabled = n === 0 || incomplete(box);" in script
+    assert ('row.dataset.action === "create" && (row.querySelector(\'[data-field="title"]\').value.trim() === ""'
+            ' || row.querySelector(\'[data-field="assignee"]\').value === "")') in script
+    assert 'title.addEventListener("input", () => updateCount(box));' in script
+    assert 'who.addEventListener("change", () => updateCount(box));' in script
+    assert '"data-action":item.action' in script
 
 
 def test_similarity_is_shown_only_for_a_similar_match_not_for_a_picked_issue(page):

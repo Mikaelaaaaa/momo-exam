@@ -276,6 +276,21 @@ def test_submit_own_card_writes_and_a_second_submit_returns_the_first_result(cli
     assert app.state.store.get("ISSUE-2")["status"] == "in_progress"
 
 
+def test_submit_with_a_null_assignee_on_an_enabled_create_line_is_422_and_writes_nothing(client, app, tokens):
+    pasted = paste(client, tokens, "u1001", "m8-no-status").json()
+    thread_id = pasted["thread_id"]
+    before = app.state.store.all()
+    [line] = [{"index": i["index"], "enabled": True, "issue_id": None, **i["fields"]}
+              for i in pasted["proposal"]["items"]]
+
+    r = client.post(f"/cards/{thread_id}/submit", json={"items": [{**line, "assignee": None}]},
+                    headers=tokens.headers("u1001"))
+
+    assert r.status_code == 422, r.text
+    assert app.state.store.all() == before
+    assert client.get(f"/cards/{thread_id}", headers=tokens.headers("u1001")).json()["status"] == "open"
+
+
 def test_cancel_own_card(client, app, tokens):
     thread_id = paste(client, tokens, "u1001", "m1-weekly").json()["thread_id"]
     before = app.state.store.all()

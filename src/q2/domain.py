@@ -17,6 +17,20 @@ AMBIGUOUS_ASSIGNEE = "有兩個人符合，請在卡上選"
 REPORTER_NOTE = "會議要求建立者寫{reporter}，已改成你本人"
 OTHER_REPLY = "這段內容裡沒有找到待辦。"
 
+BlockedCode = Literal["no_permission", "issue_not_found", "person_not_found", "missing_fields", "invalid_value",
+                      "duplicate", "no_change"]
+# The card shows a blocked line only by its code: (label, source tag), in the order the card groups them. The
+# Blocked reason stays for the audit log and never reaches the page.
+BLOCKED_KINDS = {
+    "no_permission": ("沒有修改權限", "系統判斷"),
+    "issue_not_found": ("找不到對應的工單", "系統比對"),
+    "person_not_found": ("找不到這個人", "系統比對"),
+    "missing_fields": ("資訊不完整（缺負責人或狀態）", "模型解析"),
+    "invalid_value": ("內容不符規定（狀態不在選項內、標題空白或過長）", "模型解析"),
+    "duplicate": ("同一張工單重複出現", "系統判斷"),
+    "no_change": ("沒有要修改的內容", "系統判斷"),
+}
+
 
 class ModelOutputError(Exception):
     """The model answered with something no item can be read from: not JSON, no items list, or no mock fixture."""
@@ -43,7 +57,9 @@ class ProposedItem(Strict):
 
 
 class Fields(Strict):
-    """assignee is None only on a card line whose name matched several people (CardItem.assignee_candidates)."""
+    """assignee is None only on a card line whose name matched several people (CardItem.assignee_candidates) or a
+    meeting create that named no one; the user picks on the card. title is "" only on a create line the user asked
+    for in chat without one; submit blocks it until filled."""
 
     title: str
     assignee: str | None
@@ -75,6 +91,7 @@ class Blocked(Strict):
     issue_id: str | None
     source: str
     reason: str
+    code: BlockedCode
 
 
 class Proposal(Strict):

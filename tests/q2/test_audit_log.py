@@ -23,7 +23,8 @@ from q2_paths import FIXTURES, meeting
 BLOCKED_SENTENCE = json.loads((FIXTURES / "model_outputs.json").read_text(encoding="utf-8"))[
     "m2-all-done"]["items"][0]["source"]
 CLAIMS = {"sub": "u1001", "dept": "ec-platform", "roles": ["engineer"], "aud": "meeting-agent"}
-CARD = Proposal(kind="meeting", blocked=[Blocked(issue_id="ISSUE-6", source=BLOCKED_SENTENCE, reason=OUT_OF_SCOPE)],
+CARD = Proposal(kind="meeting", blocked=[Blocked(issue_id="ISSUE-6", source=BLOCKED_SENTENCE, reason=OUT_OF_SCOPE,
+                                                 code="no_permission")],
                 items=[CardItem(index=0, action="create", issue_id=None, version=None, before=None,
                                 fields=Fields(title="訂單匯出 CSV", assignee="u1001", status="todo"), source="原句甲"),
                        CardItem(index=1, action="update", issue_id="ISSUE-2", version=1, before=None,

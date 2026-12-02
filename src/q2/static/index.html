@@ -58,6 +58,7 @@ main{flex:1;display:flex;min-height:0}
 .blocked{padding:8px 16px 12px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:6px}
 .notice{background:#fdecea;border:1px solid #f5c2bd;border-radius:6px;padding:6px 10px;font-size:13px;color:var(--bad)}
 .notice .src{display:block;margin-top:2px;font-size:12px;color:var(--muted)}
+.notice .origin{margin-left:8px;font-size:11px;color:var(--muted);border:1px solid #f5c2bd;border-radius:999px;padding:0 6px}
 .card-foot{display:flex;justify-content:flex-end;gap:8px;padding:12px 16px;border-top:1px solid var(--line)}
 .result{font-size:14px}
 .result .ok{color:var(--ok)}.result .no{color:var(--muted)}
@@ -297,7 +298,7 @@ function showReply(entry){
   if (shownThreads.has(entry.thread_id)) { $("thread").append(botMsg("這份會議紀錄之前送過了，確認卡在上面。")); return; }
   shownThreads.add(entry.thread_id);
   const card = entry.card;
-  if (!card.items.length && !card.blocked.length) { $("thread").append(botMsg("這段內容裡沒有找到待辦。")); return; }
+  if (!card.items.length && !card.blocked_groups.length) { $("thread").append(botMsg("這段內容裡沒有找到待辦。")); return; }
   $("thread").append(botMsg(intro(entry.kind, card)));
   const box = el("div",{class:"card","data-testid":"card"});
   $("thread").append(el("div",{class:"card-msg","data-testid":"message-assistant"}, box));
@@ -311,6 +312,7 @@ function intro(kind, card){
   if (kind === "request") {
     if (!n) return "這個修改沒辦法處理：";
     const it = card.items[0];
+    if (it.action === "create") return "要新增一張工單，請補齊後送出：";
     return it.before && it.before.status.value !== it.status.value ? "要把這張工單改成" + it.status.label + "，請確認：" : "要修改這張工單，請確認：";
   }
   return n ? "我從會議紀錄找到 " + n + " 項待辦，請確認後送出：" : "這份會議紀錄裡沒有你可以寫入的待辦：";
@@ -318,12 +320,16 @@ function intro(kind, card){
 function tplName(card){ return card.template.name + " v" + card.template.version; }
 function heading(issueId, title){ return (issueId ? issueId + "　" : "") + title; }
 
+/* 被擋下的依種類分組：種類名稱＋來源標籤，下面逐條原句；只顯示 server 給的固定文案，不顯示原因文字 */
 function blockedPart(card){
-  if (!card.blocked.length) return [];
+  if (!card.blocked_groups.length) return [];
   const wrap = el("div",{class:"blocked"});
-  for (const b of card.blocked) wrap.append(el("div",{class:"notice","data-testid":"blocked-notice"},
-    el("strong",{"data-testid":"blocked-reason"}, b.reason),
-    el("span",{class:"src"}, "出自：「", el("span",{"data-testid":"blocked-source"}, b.source), "」")));
+  for (const g of card.blocked_groups) {
+    const n = el("div",{class:"notice","data-testid":"blocked-group","data-code":g.code},
+      el("strong",{}, g.label), el("span",{class:"origin","data-testid":"blocked-tag"}, g.source_tag));
+    for (const s of g.sources) n.append(el("span",{class:"src","data-testid":"blocked-source"}, "「" + s + "」"));
+    wrap.append(n);
+  }
   return [wrap];
 }
 
@@ -343,7 +349,7 @@ function fillEditable(box, card){
 
 function editableLine(item, box){
   const row = el("div",{class:"item","data-testid":"card-line","data-index":String(item.index),"data-enabled":"true",
-    "data-issue-id": item.issue_id === null ? "" : item.issue_id});
+    "data-issue-id": item.issue_id === null ? "" : item.issue_id, "data-action":item.action});
   const toggle = el("button",{class:"link","data-testid":"line-toggle"},"停用");
   toggle.addEventListener("click", () => toggleLine(row, toggle, box));
   const name = el("span",{class:"title"}, heading(item.issue_id, item.title));
@@ -358,6 +364,9 @@ function editableLine(item, box){
   const st = el("select",{"data-testid":"line-status","data-field":"status"});
   for (const c of item.status.choices) st.append(el("option",{value:c.value},c.label));
   st.value = item.status.value;
+  if (isNew) title.placeholder = "請輸入標題";
+  title.addEventListener("input", () => updateCount(box));
+  who.addEventListener("change", () => updateCount(box));
   row.append(el("div",{class:"fields"}, el("label",{},"標題",title), el("label",{},"負責人",who), el("label",{},"狀態",st)));
   if (item.assignee.hint) row.append(el("div",{class:"diff"}, item.assignee.hint));
 
@@ -409,7 +418,13 @@ function updateCount(box){
   const submit = box.querySelector('[data-testid="card-submit"]');
   if (!submit) return;
   const n = box.querySelectorAll('[data-testid="card-line"][data-enabled="true"]').length;
-  submit.textContent = "送出 " + n + " 筆"; submit.disabled = n === 0;
+  submit.textContent = "送出 " + n + " 筆"; submit.disabled = n === 0 || incomplete(box);
+}
+
+/* 啟用中的新增筆缺標題或負責人時不能送出；送出時 server 照樣再擋一次 */
+function incomplete(box){
+  return Array.from(box.querySelectorAll('[data-testid="card-line"][data-enabled="true"]')).some(row =>
+    row.dataset.action === "create" && (row.querySelector('[data-field="title"]').value.trim() === "" || row.querySelector('[data-field="assignee"]').value === ""));
 }
 
 function collect(box){

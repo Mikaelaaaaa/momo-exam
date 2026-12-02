@@ -78,8 +78,8 @@ def with_blocked():
     return Proposal(kind="meeting", items=[
         line(index=0, fields=Fields(title="t", assignee="u1001", status="todo"), source=HTML_SOURCE),
     ], blocked=[
-        Blocked(issue_id="ISSUE-4", source=ALL_DONE, reason="不是你的工單"),
-        Blocked(issue_id=None, source=HTML_SOURCE, reason="不是你的工單"),
+        Blocked(issue_id="ISSUE-4", source=ALL_DONE, reason="不是你的工單", code="no_permission"),
+        Blocked(issue_id=None, source=HTML_SOURCE, reason="不是你的工單", code="no_permission"),
     ])
 
 
@@ -117,7 +117,8 @@ def test_m1_weekly_card_has_four_items_submit_cancel_and_four_status_options():
     assert card["items"][2]["assignee"]["said"] == "美玲"
     assert card["items"][2]["before"] is None
     assert card["items"][2]["issue"] is None
-    assert card["blocked"] == []
+    assert card["blocked_groups"] == []
+    assert "blocked" not in card
     assert card["summary"] is None
 
 
@@ -178,6 +179,14 @@ def test_ambiguous_assignee_leaves_value_empty_lists_only_candidates_and_hints()
     }
 
 
+def test_create_that_named_no_assignee_leaves_value_empty_and_offers_the_whole_roster():
+    item = line(index=0, fields=Fields.model_construct(title="訂單匯出 CSV", assignee=None, status="todo"), source="s")
+    card = to_card(Proposal(kind="meeting", blocked=[], items=[item]))
+
+    assert card["items"][0]["assignee"] == {"value": None, "label": None, "choices": ASSIGNEE_CHOICES, "said": None,
+                                            "candidates": None, "hint": None}
+
+
 def test_ambiguous_assignee_without_candidates_raises():
     item = ambiguous_create()
     item.assignee_candidates = None
@@ -231,8 +240,48 @@ def test_sources_stay_verbatim_plain_strings():
     card = to_card(with_blocked())
 
     assert card["items"][0]["source"] == HTML_SOURCE
-    assert [b["source"] for b in card["blocked"]] == [ALL_DONE, HTML_SOURCE]
-    assert card["blocked"][0] == {"issue_id": "ISSUE-4", "reason": "不是你的工單", "source": ALL_DONE}
+    assert card["blocked_groups"] == [{"code": "no_permission", "label": "沒有修改權限", "source_tag": "系統判斷",
+                                       "sources": [ALL_DONE, HTML_SOURCE]}]
+
+
+def blocked(code, source):
+    return Blocked(issue_id=None, source=source, reason=f"audit-only {code}", code=code)
+
+
+def test_blocked_groups_follow_the_fixed_code_order_with_sources_in_card_order():
+    proposal = Proposal(kind="meeting", items=[], blocked=[
+        blocked("no_change", "s1"), blocked("duplicate", "s2"), blocked("no_permission", "s3"),
+        blocked("missing_fields", "s4"), blocked("no_permission", "s5"), blocked("invalid_value", "s6"),
+        blocked("person_not_found", "s7"), blocked("issue_not_found", "s8"), blocked("missing_fields", "s9"),
+    ])
+
+    groups = to_card(proposal)["blocked_groups"]
+
+    assert [(g["code"], g["sources"]) for g in groups] == [
+        ("no_permission", ["s3", "s5"]), ("issue_not_found", ["s8"]), ("person_not_found", ["s7"]),
+        ("missing_fields", ["s4", "s9"]), ("invalid_value", ["s6"]), ("duplicate", ["s2"]), ("no_change", ["s1"])]
+    assert [(g["label"], g["source_tag"]) for g in groups] == [
+        ("沒有修改權限", "系統判斷"), ("找不到對應的工單", "系統比對"), ("找不到這個人", "系統比對"),
+        ("資訊不完整（缺負責人或狀態）", "模型解析"), ("內容不符規定（狀態不在選項內、標題空白或過長）", "模型解析"),
+        ("同一張工單重複出現", "系統判斷"), ("沒有要修改的內容", "系統判斷")]
+    assert "audit-only" not in str(groups)
+
+
+def test_blocked_groups_list_only_the_codes_that_occur_and_stay_on_the_readonly_card():
+    proposal = Proposal(kind="meeting", items=[], blocked=[blocked("duplicate", "s1"), blocked("issue_not_found", "s2")])
+    readonly = to_readonly(proposal, SubmitResult(status="submitted", results=[]))
+
+    assert [g["code"] for g in readonly["blocked_groups"]] == ["issue_not_found", "duplicate"]
+    assert "blocked" not in readonly
+
+
+def test_blank_title_create_line_renders_with_an_empty_title():
+    item = line(index=0, fields=Fields(title="", assignee="u1001", status="todo"), source="幫我開一張新工單")
+    card = IssueUpdateV1().to_card("t-1", Proposal(kind="request", blocked=[], items=[item]), "u1001", USERS, ISSUES)
+
+    [only] = card["items"]
+    assert (only["action"], only["title"], only["issue"], only["before"]) == ("create", "", None, None)
+    assert (only["assignee"]["value"], only["status"]["value"]) == ("u1001", "todo")
 
 
 def test_page_never_parses_strings_as_html():

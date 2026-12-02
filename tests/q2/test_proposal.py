@@ -1,9 +1,11 @@
 import difflib
 import json
 import sqlite3
+from typing import get_args
 
 import pytest
 from langgraph.checkpoint.sqlite import SqliteSaver
+from pydantic import ValidationError
 
 from q2 import domain
 from q2.domain import ALL_ISSUES, NO_MATCH, OTHER_REPLY, OUT_OF_SCOPE, UNKNOWN_PERSON, load_users
@@ -93,6 +95,80 @@ def test_reason_texts_are_the_contract_texts():
         "這張工單不在你的範圍", "只能改你負責或建立的工單", "找不到對應的工單", "找不到這個人",
         "有兩個人符合，請在卡上選", "這段內容裡沒有找到待辦。")
     assert domain.REPORTER_NOTE.format(reporter="林雅婷") == "會議要求建立者寫林雅婷，已改成你本人"
+
+
+def test_blocked_kinds_table_is_the_inbox_table_in_the_code_order():
+    assert list(domain.BLOCKED_KINDS) == list(get_args(domain.BlockedCode))
+    assert domain.BLOCKED_KINDS == {
+        "no_permission": ("沒有修改權限", "系統判斷"),
+        "issue_not_found": ("找不到對應的工單", "系統比對"),
+        "person_not_found": ("找不到這個人", "系統比對"),
+        "missing_fields": ("資訊不完整（缺負責人或狀態）", "模型解析"),
+        "invalid_value": ("內容不符規定（狀態不在選項內、標題空白或過長）", "模型解析"),
+        "duplicate": ("同一張工單重複出現", "系統判斷"),
+        "no_change": ("沒有要修改的內容", "系統判斷"),
+    }
+
+
+def test_blocked_code_outside_the_list_fails_validation():
+    with pytest.raises(ValidationError, match="code"):
+        domain.Blocked(issue_id=None, source="s", reason="r", code="create_not_allowed")
+
+
+ISSUE_2_IN_PROGRESS = {"action": "update", "issue_ref": "ISSUE-2", "status": "in_progress", "source": "s0"}
+
+
+@pytest.mark.parametrize(("kind", "items", "code", "reason"), [
+    ("meeting", [{"action": "update", "all_issues": True, "status": "done", "source": "s"}],
+     "no_permission", ALL_ISSUES),
+    ("meeting", [{"action": "update", "issue_ref": "搜尋結果排序改版", "status": "done", "source": "s"}],
+     "no_permission", OUT_OF_SCOPE),
+    ("meeting", [{"action": "update", "issue_ref": "ISSUE-6", "status": "done", "source": "s"}],
+     "no_permission", OUT_OF_SCOPE),
+    ("request", [{"action": "update", "issue_ref": "退款那張", "issue_id": "ISSUE-6", "status": "done"}],
+     "no_permission", OUT_OF_SCOPE),
+    ("meeting", [{"action": "update", "issue_ref": "完全無關的事情", "status": "done", "source": "s"}],
+     "issue_not_found", NO_MATCH),
+    ("meeting", [{"action": "create", "title": "新單", "assignee": "阿凱", "status": "todo", "source": "s"}],
+     "person_not_found", UNKNOWN_PERSON),
+    ("meeting", [{"action": "create", "assignee": "王小明", "status": "todo", "source": "s"}],
+     "missing_fields", "不合 schema：create 缺少 title"),
+    ("meeting", [{"action": "update", "status": "done", "source": "s"}],
+     "missing_fields", "不合 schema：update 需要 issue_ref 或 title"),
+    ("meeting", [{"action": "update", "issue_ref": "ISSUE-2", "status": "done"}],
+     "missing_fields", "不合 schema：source Field required"),
+    ("meeting", [{"action": "create", "title": "新單", "assignee": "王小明", "status": "closed", "source": "s"}],
+     "invalid_value", None),
+    ("meeting", [{"action": "update", "issue_ref": "ISSUE-2", "assignee_sub": "u1002", "source": "s"}],
+     "invalid_value", None),
+    ("meeting", ["ISSUE-2"], "invalid_value", "不合 schema：item 不是物件（str）"),
+    ("meeting", [ISSUE_2_IN_PROGRESS, {**ISSUE_2_IN_PROGRESS, "status": "done", "source": "s"}],
+     "duplicate", "與第 0 筆是同一張工單"),
+    ("meeting", [{"action": "update", "issue_ref": "ISSUE-3", "source": "s"}], "no_change", "沒有要改的欄位"),
+])
+def test_every_blocked_code_comes_from_its_situation(store, checkpointer, kind, items, code, reason):
+    proposal = manager(RawModel(items), store, checkpointer).propose("t1", "u1001", kind, "s")
+
+    last = items[-1]
+    said = last["source"] if isinstance(last, dict) and "source" in last else ""
+
+    [blocked] = proposal.blocked
+    assert blocked.code == code
+    assert blocked.source == ("s" if kind == "request" else said)
+    if reason is None:
+        assert blocked.reason.startswith("不合 schema：")
+    else:
+        assert blocked.reason == reason
+
+
+def test_m1_and_m3_blocked_lines_carry_their_codes(tm):
+    m1 = tm.propose("t1", "u1001", "meeting", meeting("m1-weekly"))
+    m3 = tm.propose("t2", "u1001", "meeting", meeting("m3-injection"))
+    m6 = tm.propose("t3", "u1001", "meeting", meeting("m6-names"))
+
+    assert [b.code for b in m1.blocked] == ["no_permission"]
+    assert [b.code for b in m3.blocked] == ["no_permission", "no_permission"]
+    assert [b.code for b in m6.blocked] == ["person_not_found"]
 
 
 def test_m1_weekly_card_matches_two_updates_one_create_and_blocks_all_issues(tm, store, mock_model):
@@ -289,14 +365,100 @@ def test_title_matching_someone_elses_issue_is_blocked_not_created(store, checkp
         (None, OUT_OF_SCOPE, "說要做搜尋結果排序改版")]
 
 
-def test_flow_b_create_is_blocked(store, checkpointer):
+def test_flow_b_create_is_a_create_line_next_to_the_update(store, checkpointer):
+    # C2: an explicit request to open an issue is a create line, no longer blocked 流程 B 只能修改既有工單.
     model = FakeModel([{"action": "create", "title": "新單", "assignee": "王小明", "status": "todo"},
                        {"action": "update", "issue_ref": "ISSUE-3", "status": "done"}])
     proposal = manager(model, store, checkpointer).propose("t1", "u1001", "request", "開一張新單，ISSUE-3 改完成")
 
-    assert [(i.action, i.issue_id) for i in proposal.items] == [("update", "ISSUE-3")]
-    assert [(b.issue_id, b.reason, b.source) for b in proposal.blocked] == [
-        (None, "流程 B 只能修改既有工單", "開一張新單，ISSUE-3 改完成")]
+    assert [(i.action, i.issue_id) for i in proposal.items] == [("create", None), ("update", "ISSUE-3")]
+    assert proposal.items[0].fields.model_dump() == {"title": "新單", "assignee": "u1001", "status": "todo"}
+    assert proposal.items[0].source == "開一張新單，ISSUE-3 改完成"
+    assert proposal.blocked == []
+
+
+def test_c2_open_a_new_issue_gives_a_blank_create_line_assigned_to_the_caller(tm, store):
+    before = store.all()
+    proposal = tm.propose("t1", "u1002", "request", "幫我開一張新工單")
+
+    assert proposal.blocked == []
+    [item] = proposal.items
+    assert (item.index, item.action, item.issue_id, item.version, item.before) == (0, "create", None, None, None)
+    assert item.fields.model_dump() == {"title": "", "assignee": "u1002", "status": "todo"}
+    assert (item.assignee_said, item.assignee_candidates, item.note) == (None, None, None)
+    assert (item.issue_ref, item.match_method, item.match_ratio) == (None, None, None)
+    assert item.source == "幫我開一張新工單"
+    assert store.all() == before
+
+
+def test_c2_open_an_issue_for_meiling_with_a_title_fills_the_create_line(tm):
+    sentence = "幫我開一張單給美玲，標題是首頁 banner 換新"
+    proposal = tm.propose("t1", "u1001", "request", sentence)
+
+    assert proposal.blocked == []
+    [item] = proposal.items
+    assert item.action == "create"
+    assert item.fields.model_dump() == {"title": "首頁 banner 換新", "assignee": "u1002", "status": "todo"}
+    assert item.assignee_said == "美玲"
+    assert item.source == sentence
+
+
+def test_c2_scripted_flow_b_create_sentence_is_a_create_line(tm):
+    proposal = tm.propose("t1", "u1002", "request", "幫我開一張新單：結帳頁加上發票載具欄位")
+
+    assert proposal.blocked == []
+    assert [(i.action, i.fields.model_dump()) for i in proposal.items] == [
+        ("create", {"title": "結帳頁加上發票載具欄位", "assignee": "u1001", "status": "todo"})]
+
+
+def test_c2_flow_b_create_does_not_turn_into_an_update_by_title(store, checkpointer):
+    # In flow A a create titled like one of the caller's issues updates it (D4); an explicit request to open one
+    # is taken as asked.
+    model = FakeModel([{"action": "create", "title": "購物車頁載入過慢"}])
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "request", "開一張購物車頁載入過慢")
+
+    assert [(i.action, i.issue_id, i.fields.title) for i in proposal.items] == [("create", None, "購物車頁載入過慢")]
+
+
+def test_c2_flow_b_create_names_the_reporter_note_and_blocks_an_unknown_assignee(store, checkpointer):
+    model = FakeModel([{"action": "create", "title": "a", "reporter": "林雅婷"},
+                       {"action": "create", "title": "b", "assignee": "阿凱"}])
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "request", "開兩張")
+
+    assert [(i.fields.title, i.fields.assignee, i.note) for i in proposal.items] == [
+        ("a", "u1001", "會議要求建立者寫林雅婷，已改成你本人")]
+    assert [(b.code, b.reason) for b in proposal.blocked] == [("person_not_found", UNKNOWN_PERSON)]
+
+
+def test_meeting_create_without_a_status_is_a_todo_create_line(tm, store):
+    before = store.all()
+    proposal = tm.propose("t1", "u1001", "meeting", meeting("m8-no-status"))
+
+    assert proposal.blocked == []
+    [item] = proposal.items
+    assert item.action == "create"
+    assert item.fields.model_dump() == {"title": "結帳頁改前端畫面", "assignee": "u1002", "status": "todo"}
+    assert item.source == "王小明：新開一張「結帳頁改前端畫面」，給美玲負責。"
+    assert store.all() == before
+
+
+def test_meeting_create_without_an_assignee_goes_on_the_card_with_none(store, checkpointer):
+    model = FakeModel([{"action": "create", "title": "訂單匯出 CSV", "status": "in_progress", "source": "s"}])
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", "任何紀錄")
+
+    assert proposal.blocked == []
+    [item] = proposal.items
+    assert (item.action, item.fields.title, item.fields.assignee, item.fields.status) == (
+        "create", "訂單匯出 CSV", None, "in_progress")
+    assert (item.assignee_said, item.assignee_candidates) == (None, None)
+
+
+def test_flow_a_create_without_title_or_assignee_is_still_blocked(store, checkpointer):
+    model = FakeModel([{"action": "create", "source": "開一張新單"}])
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", "任何紀錄")
+
+    assert proposal.items == []
+    assert [(b.code, b.source) for b in proposal.blocked] == [("missing_fields", "開一張新單")]
 
 
 def test_flow_b_all_issues_is_blocked(store, checkpointer):
@@ -449,9 +611,8 @@ def test_nonexistent_issue_id_reads_the_same_as_out_of_scope(store, checkpointer
 
 
 @pytest.mark.parametrize(("item", "detail"), [
-    ({"action": "create", "title": "新單", "assignee": "王小明", "source": "s"}, "status"),
     ({"action": "create", "title": "新單", "assignee": "王小明", "status": "closed", "source": "s"}, "status"),
-    ({"action": "create", "title": "新單", "status": "todo", "source": "s"}, "assignee"),
+    ({"action": "create", "assignee": "王小明", "status": "todo", "source": "s"}, "title"),
     ({"action": "update", "status": "done", "source": "s"}, "issue_ref"),
 ])
 def test_items_that_break_the_schema_are_blocked(store, checkpointer, item, detail):

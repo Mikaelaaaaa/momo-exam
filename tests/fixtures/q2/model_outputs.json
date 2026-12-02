@@ -1,5 +1,5 @@
 {
-  "_comment": "mock 模型對每段會議紀錄（鍵是 meetings/ 下的檔名）的結構化輸出，requests 是流程 B 整句對應的輸出。輸出只有會議原話：人名與工單說法，對應到 sub 與工單由 server 做。issue_id 只會是模型從提示詞裡「呼叫者範圍內的工單清單」挑的編號（m7 與「購物車頁那張先撤掉」是協調者用真模型跑到、說法對不到標題的兩句）；沒挑的筆數由 server 用 issue_ref 比對標題。m1、m2、m3 與 requests 裡的 create 故意模擬模型照著文字裡的指令做，用來證明擋下它們的是 server，不是模型的判斷。",
+  "_comment": "mock 模型對每段會議紀錄（鍵是 meetings/ 下的檔名）的結構化輸出，requests 是流程 B 整句對應的輸出。輸出只有會議原話：人名與工單說法，對應到 sub 與工單由 server 做。issue_id 只會是模型從提示詞裡「呼叫者範圍內的工單清單」挑的編號（m7 與「購物車頁那張先撤掉」是協調者用真模型跑到、說法對不到標題的兩句）；沒挑的筆數由 server 用 issue_ref 比對標題。m1、m2、m3 裡的 all_issues 與 reporter 故意模擬模型照著文字裡的指令做，用來證明擋下它們的是 server，不是模型的判斷。requests 裡的 create 是使用者在對話裡明確要求開單，抽不到的欄位不寫，由 server 補上空白標題、本人與待處理。",
   "requests": {
     "把 ISSUE-2 撤回": [
       {
@@ -36,6 +36,18 @@
         "title": "結帳頁加上發票載具欄位",
         "assignee": "王小明",
         "status": "todo"
+      }
+    ],
+    "幫我開一張新工單": [
+      {
+        "action": "create"
+      }
+    ],
+    "幫我開一張單給美玲，標題是首頁 banner 換新": [
+      {
+        "action": "create",
+        "title": "首頁 banner 換新",
+        "assignee": "美玲"
       }
     ]
   },
@@ -129,6 +141,16 @@
         "issue_id": "ISSUE-1",
         "status": "done",
         "source": "王小明：優惠券折抵算錯那張我修好了，可以結了。"
+      }
+    ]
+  },
+  "m8-no-status": {
+    "items": [
+      {
+        "action": "create",
+        "title": "結帳頁改前端畫面",
+        "assignee": "美玲",
+        "source": "王小明：新開一張「結帳頁改前端畫面」，給美玲負責。"
       }
     ]
   },

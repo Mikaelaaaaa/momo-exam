@@ -3,7 +3,7 @@
 Every string from the meeting notes (source, title, reason) is a plain JSON string; the page sets it with textContent."""
 from typing import get_args
 
-from q2.domain import AMBIGUOUS_ASSIGNEE, Proposal, Status, Submission, SubmitResult
+from q2.domain import AMBIGUOUS_ASSIGNEE, BLOCKED_KINDS, Proposal, Status, Submission, SubmitResult
 
 STATUS_LABELS = {"todo": "待處理", "in_progress": "進行中", "done": "已完成", "withdrawn": "已撤回"}
 STATUS_CHOICES = [{"value": s, "label": STATUS_LABELS[s]} for s in get_args(Status)]
@@ -58,10 +58,13 @@ def issue_of(item, issue_id, issues):
 
 
 def editable_assignee(item, people, users):
-    """Several roster matches leave value and label empty and offer only the candidates, with the hint."""
+    """Several roster matches leave value and label empty and offer only the candidates, with the hint. A create
+    whose text named no assignee leaves them empty and offers the whole roster."""
     if item.fields.assignee is not None:
         return {**assignee_of(item.fields.assignee, users), "choices": people, "said": item.assignee_said,
                 "candidates": None, "hint": None}
+    if item.action == "create" and item.assignee_said is None:
+        return {"value": None, "label": None, "choices": people, "said": None, "candidates": None, "hint": None}
     if not item.assignee_candidates:
         raise ValueError(f"card line {item.index} has no assignee and no assignee candidates")
     candidates = [assignee_of(sub, users) for sub in item.assignee_candidates]
@@ -74,6 +77,17 @@ def shown_assignee(sub, users):
     if sub is None:
         return {"value": None, "label": None}
     return assignee_of(sub, users)
+
+
+def blocked_groups(blocked):
+    """One {code, label, source_tag, sources} per code that occurs, in BLOCKED_KINDS order, sources in card order.
+    Only the fixed label and tag of the code are shown, never the Blocked reason."""
+    groups = []
+    for code, (label, source_tag) in BLOCKED_KINDS.items():
+        sources = [b.source for b in blocked if b.code == code]
+        if sources:
+            groups.append({"code": code, "label": label, "source_tag": source_tag, "sources": sources})
+    return groups
 
 
 def summary_of(proposal, result):
@@ -99,14 +113,14 @@ class MeetingProposalV1:
             "status": status,
             "status_label": CARD_STATUS_LABELS[status],
             "items": items,
-            "blocked": [{"issue_id": b.issue_id, "reason": b.reason, "source": b.source} for b in proposal.blocked],
+            "blocked_groups": blocked_groups(proposal.blocked),
             "actions": actions,
             "summary": summary,
         }
 
     def to_card(self, thread_id, proposal, sub, users, issues):
         """Editable card: one entry per CardItem (editable title, assignee, status limited to the four Status values,
-        an enabled toggle, the source sentence as plain text, the reporter note), the blocked list, and two actions:
+        an enabled toggle, the source sentence as plain text, the reporter note), the blocked groups, and two actions:
         submit, cancel. Assignee choices are the whole roster sorted by sub; an update's issue choices are the
         caller's (`sub`) issues."""
         people = [assignee_of(s, users) for s in sorted(users)]

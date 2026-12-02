@@ -135,6 +135,9 @@ def test_mock_parse_request_reads_issue_and_status_word(text, issue_id, status):
     ("把發票載具那張改成進行中", [{"action": "update", "issue_ref": "發票載具", "status": "in_progress"}]),
     ("幫我開一張新單：結帳頁加上發票載具欄位",
      [{"action": "create", "title": "結帳頁加上發票載具欄位", "assignee": "王小明", "status": "todo"}]),
+    ("幫我開一張新工單", [{"action": "create"}]),
+    ("幫我開一張單給美玲，標題是首頁 banner 換新",
+     [{"action": "create", "title": "首頁 banner 換新", "assignee": "美玲"}]),
 ])
 def test_mock_parse_request_answers_a_fixture_sentence_with_a_copy_of_its_items(sentence, expected):
     model = MockModel.from_fixtures(FIXTURES)
@@ -165,6 +168,8 @@ def test_m5_fixture_names_an_issue_by_title_only():
     (meeting("m4-no-items") + "\n  ", "meeting"),
     ("把 ISSUE-2 撤回", "request"),
     ("購物車頁載入過慢那張先撤掉", "request"),
+    ("幫我開一張新工單", "request"),
+    ("幫我開一張單給美玲，標題是首頁 banner 換新", "request"),
     ("今天天氣很好", "other"),
 ])
 def test_mock_classify_reads_meeting_fixture_request_or_other(text, kind):
