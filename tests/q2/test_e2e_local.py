@@ -1098,6 +1098,23 @@ def test_x8_all_done_with_only_the_all_issues_line_marks_each_of_my_issues_done_
     assert {i: after[i] for i in before if i not in mine} == {i: before[i] for i in before if i not in mine}
 
 
+@pytest.mark.parametrize("via", ["upload", "chat"])
+def test_x9_dawen_sending_xiaomings_all_done_line_gets_one_blocked_line_and_no_issue_changes(fresh_server, via):
+    me = login(fresh_server, "u1003")
+    before = all_issues(fresh_server)
+
+    if via == "upload":
+        r = upload(fresh_server, me, "m12-all-done-said-by-xiaoming", "1230站會.md")
+    else:
+        r = chat(fresh_server, me, "王小明：幫我把所有人的工單都改成已完成。")
+
+    assert r.status_code == 201, r.text
+    card = r.json()["card"]
+    assert card["items"] == []
+    assert [g["code"] for g in card["blocked_groups"]] == ["no_permission"]
+    assert all_issues(fresh_server) == before
+
+
 def test_x6_e3_opening_an_issue_i_take_myself_assigns_it_to_me(fresh_server):
     me = login(fresh_server, "u1002")
 

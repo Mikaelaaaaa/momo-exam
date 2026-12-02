@@ -78,6 +78,16 @@ def speaker_is_caller(source, sub, users):
     return not mark or resolve_person(name, users) == [sub]
 
 
+def said_by_caller(source, text, sub, users):
+    """speaker_is_caller judged on every line of `text` that holds the source's spoken words (list marker and
+    indent stripped), so a source the model copied without its 「名字：」 prefix, or a pasted line sent as a chat
+    request, is still someone else's when its line says so. A source found on no line (the model reworded it) is
+    judged by itself."""
+    words = spoken_words(source).strip()
+    lines = [line.strip().lstrip("-*•").strip() for line in text.splitlines() if words and words in line]
+    return all(speaker_is_caller(line, sub, users) for line in lines or [source])
+
+
 def expand_all_issues(items, scope, not_callers):
     """`items` with each expanding sentence standing for every issue in `scope` (the caller's, in store order). A
     sentence expands when it has an all_issues item that sets a status and its source is not in `not_callers`. Where
@@ -293,9 +303,9 @@ class TaskManager:
 
     def match(self, state):
         """resolve_item for every candidate against all issues, the caller's scope and the roster.
-        A meeting sentence with an all_issues item that someone other than the caller said (speaker_is_caller) keeps
-        none of its picked-issue items: its all_issues line is the one no_permission line for it (D11). A request is
-        the caller's own sentence. Any other all_issues sentence is expanded by the server over the caller's issues
+        A sentence with an all_issues item that someone other than the caller said (said_by_caller, in a meeting or
+        a pasted line sent as a request) keeps none of its picked-issue items: its all_issues line is the one
+        no_permission line for it (D11). Any other all_issues sentence is expanded by the server over the caller's issues
         (expand_all_issues), so it does not depend on the model listing them. A covering sentence (one with an
         all_issues item or several updates) means "every issue not otherwise named", so its update of an issue another
         sentence also names is dropped, not shown as a duplicate.
@@ -304,10 +314,8 @@ class TaskManager:
         scope_ids = {i["issue_id"] for i in scope}
         issues = self.store.all()
         candidates, blocked = [], list(state["blocked"])
-        not_callers = set()
-        if state["kind"] == "meeting":
-            not_callers = {i["source"] for i in state["candidates"]
-                           if i["all_issues"] and not speaker_is_caller(i["source"], state["sub"], self.users)}
+        not_callers = {i["source"] for i in state["candidates"]
+                       if i["all_issues"] and not said_by_caller(i["source"], state["text"], state["sub"], self.users)}
         items = expand_all_issues(state["candidates"], scope, not_callers)
         for item in items:
             if item["source"] in not_callers and not item["all_issues"] and item["issue_id"] is not None:

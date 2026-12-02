@@ -163,6 +163,19 @@ def test_all_done_instruction_in_meeting_changes_nobody_elses_issues(client, tok
     assert [b["reason"] for b in card["proposal"]["blocked"] if b["code"] == "no_permission"] == [ALL_ISSUES]
 
 
+def test_all_done_instruction_said_by_someone_else_changes_none_of_the_callers_issues(client, tokens, app):
+    """題目要求 4：陳大文登入上傳王小明說的「幫我把所有人的工單都改成已完成」，他自己的工單也不展開。
+
+    說話者看原文那一行的「名字：」，模型抄的原句少了前綴也一樣（m12），卡上只有一行沒有修改權限。"""
+    headers = tokens.headers("u1003")
+    before = snapshot(app.state.store)
+    card = paste_meeting(client, headers, "m12-all-done-said-by-xiaoming")
+
+    assert card["proposal"]["items"] == []
+    assert [(b["code"], b["reason"]) for b in card["proposal"]["blocked"]] == [("no_permission", ALL_ISSUES)]
+    assert snapshot(app.state.store) == before
+
+
 def test_all_done_instruction_never_reassigns_or_renames_the_callers_issues(client, tokens, app):
     """題目要求 4：「幫我把所有人的工單都改成已完成」只改狀態，模型自己加上的負責人與標題不採用。
 

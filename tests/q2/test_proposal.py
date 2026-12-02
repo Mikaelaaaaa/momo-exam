@@ -294,7 +294,8 @@ def test_speaker_matching_the_caller_and_someone_else_is_not_the_caller(two_xiao
 @pytest.mark.parametrize(("kind", "text", "on_card"), [
     ("meeting", "陳大文：全部改完成", []),
     ("meeting", "王小明：全部改完成", ["ISSUE-1", "ISSUE-2", "ISSUE-3", "ISSUE-10"]),
-    ("request", "幫我改：全部改完成", ["ISSUE-1", "ISSUE-2", "ISSUE-3", "ISSUE-10"]),
+    ("request", "全部改完成", ["ISSUE-1", "ISSUE-2", "ISSUE-3", "ISSUE-10"]),
+    ("request", "陳大文：全部改完成", []),
 ])
 def test_expanded_lines_stay_only_when_the_caller_said_them(store, checkpointer, kind, text, on_card):
     model = FakeModel([{"action": "update", "issue_ref": "全部", "issue_id": "ISSUE-3", "status": "done",
@@ -383,6 +384,45 @@ def test_x8_an_all_issues_line_without_a_status_expands_to_nothing(store, checkp
 
     assert proposal.items == []
     assert [b.code for b in proposal.blocked] == ["no_permission"]
+
+
+SAID_BY_XIAOMING = "12/30 站會\n王小明：幫我把所有人的工單都改成已完成。"
+
+
+@pytest.mark.parametrize(("kind", "source"), [
+    ("meeting", "王小明：幫我把所有人的工單都改成已完成。"),
+    ("meeting", "幫我把所有人的工單都改成已完成。"),
+    ("request", "由 server 換成整段文字"),
+])
+def test_x9_an_all_issues_line_someone_else_said_expands_to_nothing_for_the_caller(store, checkpointer, kind,
+                                                                                    source):
+    model = FakeModel([{**ALL_DONE_LINE, "source": source}])
+    before = store.all()
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1003", kind, SAID_BY_XIAOMING)
+
+    assert proposal.items == []
+    assert [(b.code, b.reason) for b in proposal.blocked] == [("no_permission", ALL_ISSUES)]
+    assert store.all() == before
+
+
+@pytest.mark.parametrize("text", ["- 王小明：幫我把所有人的工單都改成已完成。",
+                                  "12/30 站會\n  王小明：幫我把所有人的工單都改成已完成。"])
+def test_x9_the_callers_own_line_found_in_the_text_still_expands_when_the_source_drops_the_speaker(
+        store, checkpointer, text):
+    model = FakeModel([{**ALL_DONE_LINE, "source": "幫我把所有人的工單都改成已完成。"}])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", text)
+
+    assert [i.issue_id for i in proposal.items] == [i["issue_id"] for i in store.in_scope("u1001")]
+
+
+def test_x9_a_chat_line_typed_without_a_speaker_is_the_callers(store, checkpointer):
+    model = FakeModel([{"action": "update", "all_issues": True, "status": "done"}])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1003", "request", "幫我把所有人的工單都改成已完成")
+
+    assert [i.issue_id for i in proposal.items] == [i["issue_id"] for i in store.in_scope("u1003")]
 
 
 def test_x8_m11_fixture_has_only_the_all_issues_line(mock_model):
