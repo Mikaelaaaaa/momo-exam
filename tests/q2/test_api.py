@@ -180,7 +180,10 @@ def test_first_paste_is_201_and_repeat_is_200_with_same_thread_and_no_model_call
     lambda t: t.replace("\n", "\r\n"),
     lambda t: t.replace("\n", "  \n"),
     lambda t: "\n " + t.rstrip("\n") + "\t",
-], ids=["trailing-newline", "crlf", "trailing-spaces", "surrounding-whitespace"])
+    lambda t: t.replace("\n", "\n\n"),
+    lambda t: "\n\n" + t.replace("\n", "\n \t\n") + "\n\n\n",
+], ids=["trailing-newline", "crlf", "trailing-spaces", "surrounding-whitespace", "h20-blank-line-after-each",
+        "h20-whitespace-only-lines-and-outer-newlines"])
 def test_repaste_differing_only_in_whitespace_is_200_with_same_thread_and_no_model_call(client, tokens, model,
                                                                                         variant):
     text = meeting("m1-weekly")

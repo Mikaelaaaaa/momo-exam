@@ -6,7 +6,8 @@ from pydantic import ValidationError
 
 from q2 import cards
 from q2.cards import IssueUpdateV1, MeetingProposalV1, TemplateNotFound, get_template, render
-from q2.domain import Blocked, CardItem, Fields, ItemResult, Proposal, Status, Submission, SubmitResult
+from q2.domain import STATUS_LABELS, Blocked, CardItem, Fields, ItemResult, Proposal, Status, Submission, SubmitResult
+from q2.store import IssueStore
 
 INDEX_HTML = Path(__file__).resolve().parents[2] / "src" / "q2" / "static" / "index.html"
 STATUS_CHOICES = [{"value": "todo", "label": "待處理"}, {"value": "in_progress", "label": "進行中"},
@@ -85,8 +86,20 @@ def with_blocked():
     ])
 
 
+def issue_store():
+    """An in-memory IssueStore holding ISSUES in their listed order."""
+    store = IssueStore(":memory:")
+    with store.conn:
+        store.conn.executemany(
+            "INSERT INTO issues VALUES (:issue_id, :title, :assignee, :reporter, :status, :version)", ISSUES)
+    return store
+
+
+STORE = issue_store()
+
+
 def to_card(proposal, sub="u1001"):
-    return MeetingProposalV1().to_card("t-1", proposal, sub, USERS, ISSUES)
+    return MeetingProposalV1().to_card("t-1", proposal, STORE.in_scope(sub), USERS, ISSUES)
 
 
 def to_readonly(proposal, result):
@@ -216,7 +229,7 @@ def test_assignee_not_in_roster_raises_naming_the_sub():
 
 def test_issue_update_card_names_its_own_template():
     proposal = Proposal(kind="request", blocked=[], items=[m1_weekly().items[1]])
-    card = IssueUpdateV1().to_card("t-2", proposal, "u1001", USERS, ISSUES)
+    card = IssueUpdateV1().to_card("t-2", proposal, STORE.in_scope("u1001"), USERS, ISSUES)
 
     assert card["template"] == {"name": "issue-update", "version": 1}
     assert card["items"][0]["before"]["status"] == {"value": "todo", "label": "待處理"}
@@ -228,8 +241,8 @@ def test_a_line_without_a_new_value_shows_the_issues_current_values_and_the_fiel
     item = line(index=0, action="update", issue_id="ISSUE-1", version=1, issue_ref="結帳頁", match_method="contains",
                 match_ratio=0.3, before=current, fields=current, source="我要修改結帳頁狀態", pick="status")
 
-    [shown] = IssueUpdateV1().to_card("t-2", Proposal(kind="request", blocked=[], items=[item]), "u1001", USERS,
-                                      ISSUES)["items"]
+    [shown] = IssueUpdateV1().to_card("t-2", Proposal(kind="request", blocked=[], items=[item]),
+                                      STORE.in_scope("u1001"), USERS, ISSUES)["items"]
 
     assert shown["pick"] == "status"
     assert shown["title"] == "結帳頁 bug：優惠券折抵後金額錯誤"
@@ -270,7 +283,7 @@ def test_sources_stay_verbatim_plain_strings():
     card = to_card(with_blocked())
 
     assert card["items"][0]["source"] == HTML_SOURCE
-    assert card["blocked_groups"] == [{"code": "no_permission", "label": "沒有修改權限", "source_tag": "系統判斷",
+    assert card["blocked_groups"] == [{"code": "no_permission", "label": "沒有修改權限", "source_tag": "權限重查",
                                        "sources": [ALL_DONE, HTML_SOURCE]}]
 
 
@@ -291,9 +304,9 @@ def test_blocked_groups_follow_the_fixed_code_order_with_sources_in_card_order()
         ("no_permission", ["s3", "s5"]), ("issue_not_found", ["s8"]), ("person_not_found", ["s7"]),
         ("missing_fields", ["s4", "s9"]), ("invalid_value", ["s6"]), ("duplicate", ["s2"]), ("no_change", ["s1"])]
     assert [(g["label"], g["source_tag"]) for g in groups] == [
-        ("沒有修改權限", "系統判斷"), ("找不到對應的工單", "系統比對"), ("找不到這個人", "系統比對"),
-        ("資訊不完整（缺標題或沒說是哪張工單）", "模型解析"), ("內容不符規定（狀態不在選項內、標題空白或過長）", "模型解析"),
-        ("同一張工單重複出現", "系統判斷"), ("沒有要修改的內容", "系統判斷")]
+        ("沒有修改權限", "權限重查"), ("在你的工單裡找不到", "比對工單／名冊"), ("找不到這個人", "比對工單／名冊"),
+        ("資訊不完整（缺標題或沒說是哪張工單）", "格式檢查"), ("內容不符規定（狀態不在選項內、標題空白或過長）", "格式檢查"),
+        ("同一張工單重複出現", "比對現值"), ("沒有變更", "比對現值")]
     assert "audit-only" not in str(groups)
 
 
@@ -307,7 +320,8 @@ def test_blocked_groups_list_only_the_codes_that_occur_and_stay_on_the_readonly_
 
 def test_blank_title_create_line_renders_with_an_empty_title():
     item = line(index=0, fields=Fields(title="", assignee=None, status="todo"), source="幫我開一張新工單")
-    card = IssueUpdateV1().to_card("t-1", Proposal(kind="request", blocked=[], items=[item]), "u1001", USERS, ISSUES)
+    card = IssueUpdateV1().to_card("t-1", Proposal(kind="request", blocked=[], items=[item]), STORE.in_scope("u1001"),
+                                   USERS, ISSUES)
 
     [only] = card["items"]
     assert (only["action"], only["title"], only["issue"], only["before"]) == ("create", "", None, None)
@@ -327,13 +341,58 @@ def test_page_never_parses_strings_as_html():
 def test_status_choices_are_exactly_four_and_archived_is_labelled_fengcun():
     assert get_args(Status) == ("todo", "in_progress", "done", "archived")
     assert cards.STATUS_CHOICES == STATUS_CHOICES
-    assert cards.STATUS_LABELS["archived"] == "封存"
+    assert STATUS_LABELS["archived"] == "封存"
 
 
-def test_page_status_map_labels_archived_fengcun():
-    page = INDEX_HTML.read_text(encoding="utf-8")
+def request_card(item):
+    return IssueUpdateV1().to_card("t-2", Proposal(kind="request", blocked=[], items=[item]), STORE.in_scope("u1001"),
+                                   USERS, ISSUES)
 
-    assert 'const STATUS = {todo:"待處理",in_progress:"進行中",done:"已完成",archived:"封存"};' in page
+
+def test_meeting_card_message_counts_its_items():
+    assert to_card(m1_weekly())["message"] == "從會議紀錄找到 4 項待辦"
+
+
+def test_meeting_card_with_only_blocked_lines_says_nothing_is_writable():
+    proposal = Proposal(kind="meeting", items=[], blocked=[blocked("no_permission", "s1")])
+
+    assert to_card(proposal)["message"] == "這份會議紀錄裡沒有你可以寫入的待辦："
+
+
+def test_card_with_no_items_and_no_blocked_lines_says_no_items_were_found():
+    assert to_card(Proposal(kind="meeting", items=[], blocked=[]))["message"] == "這段內容裡沒有找到待辦。"
+    empty = IssueUpdateV1().to_card("t-2", Proposal(kind="request", items=[], blocked=[]), [], USERS, ISSUES)
+    assert empty["message"] == "這段內容裡沒有找到待辦。"
+
+
+def test_request_card_with_only_blocked_lines_says_it_cannot_be_handled():
+    proposal = Proposal(kind="request", items=[], blocked=[blocked("no_permission", "s1")])
+
+    assert IssueUpdateV1().to_card("t-2", proposal, [], USERS, ISSUES)["message"] == "這個修改沒辦法處理："
+
+
+def test_request_card_message_follows_its_first_line():
+    create = line(index=0, fields=Fields(title="", assignee=None, status="todo"), source="開一張新工單")
+    same_status = m1_weekly().items[1].model_copy(update={
+        "fields": Fields(title="購物車頁載入更快", assignee="u1001", status="todo")})
+
+    assert request_card(create)["message"] == "要新增一張工單，請補齊後送出："
+    assert request_card(m1_weekly().items[1])["message"] == "要把這張工單改成進行中，請確認："
+    assert request_card(same_status)["message"] == "要修改這張工單，請確認："
+
+
+def test_readonly_card_carries_the_same_message():
+    result = SubmitResult(status="submitted", results=[written(0)])
+    proposal = Proposal(kind="meeting", blocked=[], items=m1_weekly().items[:1])
+
+    assert to_readonly(proposal, result)["message"] == "從會議紀錄找到 1 項待辦"
+
+
+def test_scope_choices_come_from_the_scope_passed_in_not_from_the_issue_owners():
+    others = [i for i in ISSUES if i["issue_id"] == "ISSUE-4"]
+    card = MeetingProposalV1().to_card("t-1", m1_weekly(), others, USERS, ISSUES)
+
+    assert card["items"][0]["issue"]["choices"] == [{"value": "ISSUE-4", "label": "搜尋結果排序改版"}]
 
 
 def test_readonly_after_submit_shows_outcomes_and_no_actions():
@@ -476,14 +535,14 @@ def test_render_picks_template_by_kind_and_readonly_by_status():
     proposal = m1_weekly().model_dump()
 
     open_card = render("t-1", {"sub": "u1001", "kind": "meeting", "status": "open", "proposal": proposal,
-                               "result": None}, USERS, ISSUES)
+                               "result": None}, USERS, STORE)
     assert open_card["template"]["name"] == "meeting-proposal"
     assert [a["id"] for a in open_card["actions"]] == ["submit", "cancel"]
     assert open_card["items"][0]["issue"]["choices"] == U1001_SCOPE
 
     request = Proposal(kind="request", blocked=[], items=[m1_weekly().items[1]]).model_dump()
     done = render("t-2", {"sub": "u1001", "kind": "request", "status": "cancelled", "proposal": request,
-                          "result": {"status": "cancelled", "results": []}}, USERS, ISSUES)
+                          "result": {"status": "cancelled", "results": []}}, USERS, STORE)
     assert done["template"]["name"] == "issue-update"
     assert done["actions"] == []
     assert done["status_label"] == "已取消"
@@ -493,7 +552,7 @@ def test_render_picks_template_by_kind_and_readonly_by_status():
 def test_render_keeps_an_ambiguous_assignee_empty():
     proposal = Proposal(kind="meeting", blocked=[], items=[ambiguous_create()]).model_dump()
     card = render("t-1", {"sub": "u1001", "kind": "meeting", "status": "open", "proposal": proposal,
-                          "result": None}, USERS, ISSUES)
+                          "result": None}, USERS, STORE)
 
     assert card["items"][0]["assignee"]["value"] is None
     assert card["items"][0]["assignee"]["hint"] == AMBIGUOUS
@@ -502,7 +561,7 @@ def test_render_keeps_an_ambiguous_assignee_empty():
 def test_render_rejects_unknown_kind():
     with pytest.raises(ValueError, match="chat"):
         render("t-1", {"sub": "u1001", "kind": "chat", "status": "open", "proposal": m1_weekly().model_dump(),
-                       "result": None}, USERS, ISSUES)
+                       "result": None}, USERS, STORE)
 
 
 @pytest.mark.parametrize(("said", "candidates", "hint"), [

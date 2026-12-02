@@ -1,14 +1,12 @@
 """Versioned card templates. The model only supplies domain data; the card's structure comes from here.
 
 Every string from the meeting notes (source, title, reason) is a plain JSON string; the page sets it with textContent."""
-from typing import get_args
-
-from q2.domain import (AMBIGUOUS_ASSIGNEE, BLOCKED_KINDS, SEVERAL_ASSIGNEES, Proposal, Status, Submission,
-                       SubmitResult)
+from q2.domain import (AMBIGUOUS_ASSIGNEE, BLOCKED_KINDS, MEETING_FOUND, MEETING_NOTHING_WRITABLE, NO_ITEMS,
+                       REQUEST_CREATE, REQUEST_STATUS, REQUEST_UNHANDLED, REQUEST_UPDATE, SEVERAL_ASSIGNEES,
+                       STATUS_LABELS, Proposal, Submission, SubmitResult)
 from q2.resolve import said_names
 
-STATUS_LABELS = {"todo": "待處理", "in_progress": "進行中", "done": "已完成", "archived": "封存"}
-STATUS_CHOICES = [{"value": s, "label": STATUS_LABELS[s]} for s in get_args(Status)]
+STATUS_CHOICES = [{"value": s, "label": label} for s, label in STATUS_LABELS.items()]
 CARD_STATUS_LABELS = {"open": "待確認", "submitted": "已送出", "cancelled": "已取消"}
 OUTCOME_LABELS = {"written": "已寫入", "disabled": "已停用", "blocked": "已擋下", "failed": "寫入失敗"}
 ACTIONS = [{"id": "submit", "label": "送出"}, {"id": "cancel", "label": "取消"}]
@@ -40,10 +38,9 @@ def issue_number(issue):
     return int(issue["issue_id"].split("-")[1])
 
 
-def scope_choices(sub, issues):
-    """The caller's issues (assignee or reporter) as select options, sorted by issue number."""
-    mine = sorted((i for i in issues if sub in (i["assignee"], i["reporter"])), key=issue_number)
-    return [{"value": i["issue_id"], "label": i["title"]} for i in mine]
+def scope_choices(scope):
+    """`scope` (store.in_scope of the caller) as select options, sorted by issue number."""
+    return [{"value": i["issue_id"], "label": i["title"]} for i in sorted(scope, key=issue_number)]
 
 
 def issue_of(item, issue_id, issues):
@@ -59,6 +56,15 @@ def issue_of(item, issue_id, issues):
             "ratio": ratio}
 
 
+def candidate_issue(item):
+    """An update whose wording matched several issues: no issue yet, and only its candidates as choices, each with
+    the values the line takes when the user picks it."""
+    choices = [{"value": c.issue_id, "label": c.before.title, "fields": c.fields.model_dump()}
+               for c in item.issue_candidates]
+    return {"id": None, "title": None, "ref": item.issue_ref, "method": item.match_method, "ratio": None,
+            "choices": choices}
+
+
 def assignee_hint(said):
     """SEVERAL_ASSIGNEES when `said` names several people (兩位 for two, 「N 位」 otherwise), AMBIGUOUS_ASSIGNEE when
     it is one name matching several people."""
@@ -70,8 +76,12 @@ def assignee_hint(said):
 
 def editable_assignee(item, people, users):
     """Several roster matches leave value and label empty and offer only the candidates, with assignee_hint. A
-    create whose text named no assignee leaves them empty and offers the whole roster."""
-    if item.fields.assignee is not None:
+    create whose text named no assignee, or an update whose issue is still to pick (fields None), leaves them empty
+    and offers the whole roster; the pick fills them."""
+    if item.fields is None and not item.assignee_candidates:
+        return {"value": None, "label": None, "choices": people, "said": item.assignee_said, "candidates": None,
+                "hint": None}
+    if item.fields is not None and item.fields.assignee is not None:
         return {**assignee_of(item.fields.assignee, users), "choices": people, "said": item.assignee_said,
                 "candidates": None, "hint": None}
     if item.action == "create" and item.assignee_said is None:
@@ -117,38 +127,49 @@ class MeetingProposalV1:
     name = "meeting-proposal"
     version = 1
 
+    def message(self, items):
+        """The line above a meeting card that has items or blocked lines."""
+        return MEETING_FOUND.format(count=len(items)) if items else MEETING_NOTHING_WRITABLE
+
     def _card(self, thread_id, proposal, status, actions, items, summary):
         return {
             "template": {"name": self.name, "version": self.version},
             "thread_id": thread_id,
             "status": status,
             "status_label": CARD_STATUS_LABELS[status],
+            "message": self.message(items) if items or proposal.blocked else NO_ITEMS,
             "items": items,
             "blocked_groups": blocked_groups(proposal.blocked),
             "actions": actions,
             "summary": summary,
         }
 
-    def to_card(self, thread_id, proposal, sub, users, issues):
+    def to_card(self, thread_id, proposal, scope, users, issues):
         """Editable card: one entry per CardItem (editable title, assignee, status limited to the four Status values,
         an enabled toggle, the source sentence as plain text, the reporter note, the field still to pick or None), the
         blocked groups, and two actions:
-        submit, cancel. Assignee choices are the whole roster sorted by sub; an update's issue choices are the
-        caller's (`sub`) issues."""
+        submit, cancel. Assignee choices are the whole roster sorted by sub; an update's issue choices are `scope`
+        (store.in_scope of the caller), except on a line with issue_candidates (candidate_issue), whose title is ""
+        and whose status and assignee are empty until the user picks the issue."""
         people = [assignee_of(s, users) for s in sorted(users)]
-        choices = scope_choices(sub, issues)
+        choices = scope_choices(scope)
         items = []
         for i in proposal.items:
-            issue = issue_of(i, i.issue_id, issues)
+            if i.issue_candidates is not None:
+                issue = candidate_issue(i)
+            else:
+                issue = issue_of(i, i.issue_id, issues)
+                issue = None if issue is None else {**issue, "choices": choices}
+            status = {"value": None, "label": None} if i.fields is None else status_of(i.fields.status)
             items.append({
                 "index": i.index,
                 "action": i.action,
                 "issue_id": i.issue_id,
-                "issue": None if issue is None else {**issue, "choices": choices},
+                "issue": issue,
                 "before": before_of(i.before, users),
-                "title": i.fields.title,
+                "title": "" if i.fields is None else i.fields.title,
                 "assignee": editable_assignee(i, people, users),
-                "status": {**status_of(i.fields.status), "choices": STATUS_CHOICES},
+                "status": {**status, "choices": STATUS_CHOICES},
                 "enabled": True,
                 "source": i.source,
                 "note": i.note,
@@ -158,22 +179,24 @@ class MeetingProposalV1:
 
     def to_readonly(self, thread_id, proposal, result, users, issues):
         """The same card with no actions and no choices, showing each line's outcome and a one-sentence summary;
-        result.status "cancelled" shows 已取消. The issue shown is the one the result wrote."""
+        result.status "cancelled" shows 已取消. The issue shown is the one the result wrote; a line whose issue was
+        never picked shows no issue, an empty title and no assignee or status."""
         outcomes = {r.index: r for r in result.results}
         items = []
         for i in proposal.items:
             r = outcomes.get(i.index)
             shown = r.fields if r and r.fields else i.fields
             issue_id = r.issue_id if r else i.issue_id
+            unpicked = shown is None
             items.append({
                 "index": i.index,
                 "action": i.action,
                 "issue_id": issue_id,
-                "issue": issue_of(i, issue_id, issues),
+                "issue": None if issue_id is None else issue_of(i, issue_id, issues),
                 "before": before_of(i.before, users),
-                "title": shown.title,
-                "assignee": shown_assignee(shown.assignee, users),
-                "status": status_of(shown.status),
+                "title": "" if unpicked else shown.title,
+                "assignee": shown_assignee(None if unpicked else shown.assignee, users),
+                "status": None if unpicked else status_of(shown.status),
                 "source": i.source,
                 "note": i.note,
                 "outcome": r.outcome if r else None,
@@ -200,6 +223,17 @@ class IssueUpdateV1(MeetingProposalV1):
     name = "issue-update"
     version = 1
 
+    def message(self, items):
+        """The line above a request card, from its first line: a create, a status change, or another update."""
+        if not items:
+            return REQUEST_UNHANDLED
+        first = items[0]
+        if first["action"] == "create":
+            return REQUEST_CREATE
+        if first["before"] and first["before"]["status"]["value"] != first["status"]["value"]:
+            return REQUEST_STATUS.format(status=first["status"]["label"])
+        return REQUEST_UPDATE
+
 
 TEMPLATES = {(t.name, t.version): t for t in (MeetingProposalV1(), IssueUpdateV1())}
 
@@ -211,16 +245,16 @@ def get_template(name, version):
     return TEMPLATES[(name, version)]
 
 
-def render(thread_id, card_state, users, issues):
-    """card_state is TaskManager.card(), users the roster (sub to {name, ...}), issues store.all():
-    meeting-proposal v1 for kind "meeting", issue-update v1 for "request"; to_card for card_state["sub"] while
-    status is "open", to_readonly afterwards."""
+def render(thread_id, card_state, users, store):
+    """card_state is TaskManager.card(), users the roster (sub to {name, ...}), store the IssueStore:
+    meeting-proposal v1 for kind "meeting", issue-update v1 for "request"; to_card with
+    store.in_scope(card_state["sub"]) while status is "open", to_readonly afterwards."""
     kind = card_state["kind"]
     if kind not in KIND_TEMPLATES:
         raise ValueError(f"no card template for kind {kind!r}")
     template = get_template(*KIND_TEMPLATES[kind])
     proposal = Proposal.model_validate(card_state["proposal"])
     if card_state["status"] == "open":
-        return template.to_card(thread_id, proposal, card_state["sub"], users, issues)
+        return template.to_card(thread_id, proposal, store.in_scope(card_state["sub"]), users, store.all())
     return template.to_readonly(thread_id, proposal, SubmitResult.model_validate(card_state["result"]), users,
-                                issues)
+                                store.all())

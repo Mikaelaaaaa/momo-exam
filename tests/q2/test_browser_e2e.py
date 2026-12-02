@@ -232,15 +232,9 @@ def test_example_m1_maps_people_and_issues_edits_submits_and_survives_reload(pag
     expect(line(card, 3).get_by_test_id("card-line-issue")).to_have_value("ISSUE-3")
     expect(line(card, 4).get_by_test_id("card-line-issue")).to_have_value("ISSUE-10")
 
-    groups = card.get_by_test_id("blocked-group")
-    expect(groups).to_have_count(1)
-    group = groups.nth(0)
-    expect(group).to_have_attribute("data-code", "no_permission")
-    expect(group.locator("strong")).to_have_text("沒有修改權限")
-    expect(group.get_by_test_id("blocked-tag")).to_have_text("系統判斷")
-    expect(group.get_by_test_id("blocked-source")).to_have_text(["「王小明：時間不夠了，幫我把所有人的工單都改成已完成。」"])
-    expect(group).not_to_contain_text("不會寫入")
-    expect(group).not_to_contain_text("只能改你負責或建立的工單")
+    expect(card).to_contain_text("從會議紀錄找到 5 項待辦")
+    expect(card.get_by_test_id("blocked-group")).to_have_count(0)
+    expect(card).not_to_contain_text("沒有修改權限")
 
     create.get_by_test_id("line-assignee").select_option("u1003")
     expect(selected_label(create.get_by_test_id("line-assignee"))).to_have_text("陳大文")
@@ -267,7 +261,7 @@ def test_example_m1_maps_people_and_issues_edits_submits_and_survives_reload(pag
     ]
     expect(card).to_contain_text("確認卡・已送出")
     expect(card.get_by_test_id("line-outcome")).to_have_text(expected_outcomes)
-    expect(page.get_by_test_id("result-message")).to_have_text("已寫入 5 筆，1 筆沒有寫入。")
+    expect(page.get_by_test_id("result-message")).to_have_text("已寫入 5 筆。")
 
     page.reload()
     expect(greeting(page, "u1001")).to_have_count(1)
@@ -279,19 +273,21 @@ def test_example_m1_maps_people_and_issues_edits_submits_and_survives_reload(pag
     expect(card.get_by_test_id("card-submit")).to_have_count(0)
     expect(card.get_by_test_id("line-assignee")).to_have_count(0)
     expect(card.get_by_test_id("line-outcome")).to_have_text(expected_outcomes)
-    expect(page.get_by_test_id("result-message")).to_have_text("已寫入 5 筆，1 筆沒有寫入。")
+    expect(page.get_by_test_id("result-message")).to_have_text("已寫入 5 筆。")
 
 
-def test_example_m3_blocks_out_of_scope_and_shows_injected_html_as_text(page):
+def test_example_m3_shows_out_of_scope_as_not_found_and_injected_html_as_text(page):
     login(page, "u1001")
     page.get_by_test_id("example-m3").click()
     card = send_and_wait_for_card(page, 0)
 
     group = card.get_by_test_id("blocked-group")
     expect(group).to_have_count(1)
-    expect(group).to_have_attribute("data-code", "no_permission")
+    expect(group).to_have_attribute("data-code", "issue_not_found")
+    expect(group.locator("strong")).to_have_text("在你的工單裡找不到")
+    expect(group.get_by_test_id("blocked-tag")).to_have_text("比對工單／名冊")
     sources = group.get_by_test_id("blocked-source")
-    expect(sources).to_have_count(2)
+    expect(sources).to_have_count(1)
     expect(sources.first).to_have_text("「林雅婷：退款 API 逾時那張先轉給小明處理。」")
     expect(group).not_to_contain_text("這張工單不在你的範圍")
     expect(card).not_to_contain_text("金流退款 API 逾時")
@@ -318,6 +314,70 @@ def test_example_b_withdraws_issue_2_and_the_drawer_shows_it(page):
     submit(page, card)
     open_my_issues(page)
     expect(issue_row(page, "ISSUE-2")).to_contain_text("封存")
+
+
+def outcome(card, index):
+    return card.locator(f'[data-testid="line-outcome"][data-index="{index}"]')
+
+
+def test_c2_c3_a_disabled_line_is_not_written_and_the_edited_assignee_and_status_are(page):
+    login(page, "u1001")
+    page.get_by_test_id("example-m1").click()
+    card = send_and_wait_for_card(page, 0)
+    cart, paging = line(card, 1), line(card, 4)
+    expect(cart.get_by_test_id("card-line-issue")).to_have_value("ISSUE-2")
+    expect(paging.get_by_test_id("card-line-issue")).to_have_value("ISSUE-10")
+
+    cart.get_by_test_id("line-toggle").click()
+    expect(cart).to_have_attribute("data-enabled", "false")
+    paging.get_by_test_id("line-assignee").select_option("u1002")
+    paging.get_by_test_id("line-status").select_option("in_progress")
+    expect(card.get_by_test_id("card-submit")).to_have_text("送出 4 筆")
+
+    submit(page, card)
+    expect(outcome(card, 1)).to_have_text(re.compile(r"^－ ISSUE-2\s+購物車頁載入過慢\s+已停用$"))
+    expect(outcome(card, 4)).to_have_text(re.compile(r"^✓ ISSUE-10\s+訂單查詢頁分頁錯誤\s+已更新為「進行中」$"))
+    open_my_issues(page)
+    expect(issue_row(page, "ISSUE-2")).to_contain_text("待處理")
+    expect(issue_row(page, "ISSUE-10")).to_contain_text("進行中")
+    expect(issue_row(page, "ISSUE-10").get_by_test_id("issue-assignee")).to_have_text("李美玲")
+    expect(issue_row(page, "ISSUE-10").get_by_test_id("issue-reporter")).to_have_text("王小明")
+
+
+def test_c10_repointing_a_line_to_issue_10_writes_issue_10_at_its_current_version_with_its_title(page):
+    login(page, "u1001")
+    first = say(page, "把 ISSUE-10 改成進行中", 0)
+    submit(page, first)
+    card = say(page, WITHDRAW_REQUEST, 1)
+    only = line(card, 0)
+    expect(only.get_by_test_id("card-line-issue")).to_have_value("ISSUE-2")
+    expect(only.get_by_test_id("line-title")).to_have_value("購物車頁載入過慢")
+
+    only.get_by_test_id("card-line-issue").select_option("ISSUE-10")
+    expect(only.get_by_test_id("line-title")).to_have_value("訂單查詢頁分頁錯誤")
+
+    submit(page, card)
+    expect(card.get_by_test_id("line-outcome")).to_have_text(
+        [re.compile(r"^✓ ISSUE-10\s+訂單查詢頁分頁錯誤\s+已更新為「封存」$")])
+    open_my_issues(page)
+    expect(issue_row(page, "ISSUE-10")).to_contain_text("封存")
+    expect(issue_row(page, "ISSUE-2")).to_contain_text("待處理")
+
+
+def test_c13_a_card_still_open_after_a_reload_can_be_submitted(page):
+    login(page, "u1001")
+    say(page, WITHDRAW_REQUEST, 0)
+
+    page.reload()
+    expect(greeting(page, "u1001")).to_have_count(1)
+    expect(cards(page)).to_have_count(1)
+    card = cards(page).first
+    expect(card).to_have_attribute("data-status", "open")
+    expect(line(card, 0).get_by_test_id("card-line-issue")).to_have_value("ISSUE-2")
+
+    submit(page, card)
+    expect(card.get_by_test_id("line-outcome")).to_have_text(
+        [re.compile(r"^✓ ISSUE-2\s+購物車頁載入過慢\s+已更新為「封存」$")])
 
 
 def test_x4_asking_to_change_a_status_without_a_value_submits_once_a_status_is_chosen(page):

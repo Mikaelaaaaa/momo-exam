@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import pytest
 
 from q2 import audit
-from q2.domain import ModelOutputError, ProposedItem, load_users
-from q2.gateway_model import GatewayModel
+from q2.domain import Classification, ModelOutputError, ProposedItem, ProposedItems, load_users
+from q2.gateway_model import KINDS, GatewayModel
 
 from q2_paths import SEED
 
@@ -17,6 +17,10 @@ ITEMS = [
 ]
 MINE = [{"issue_id": "ISSUE-1", "title": "結帳頁 bug：優惠券折抵後金額錯誤"},
         {"issue_id": "ISSUE-2", "title": "購物車頁載入過慢"}]
+ITEMS_FORMAT = {"type": "json_schema",
+                "json_schema": {"name": "ProposedItems", "schema": ProposedItems.model_json_schema()}}
+KIND_FORMAT = {"type": "json_schema",
+               "json_schema": {"name": "Classification", "schema": Classification.model_json_schema()}}
 
 
 class FakeGatewayClient:
@@ -48,7 +52,7 @@ def test_extract_returns_items_and_counts_usage():
     assert model.tokens == 321
     request = client.requests[0]
     assert request["model"] == "gpt-test"
-    assert request["response_format"] == {"type": "json_object"}
+    assert request["response_format"] == ITEMS_FORMAT
     assert request["messages"][-1] == {"role": "user", "content": "週會紀錄"}
 
 
@@ -85,11 +89,34 @@ def system_prompts(issues=()):
     return [request["messages"][0]["content"] for request in client.requests]
 
 
-def test_prompt_names_every_item_field():
+def test_extract_and_parse_request_send_the_proposed_items_schema_as_response_format():
+    client = FakeGatewayClient(json.dumps({"items": []}), json.dumps({"items": []}))
+    model = GatewayModel(client, "gpt-test", USERS)
+    model.extract("紀錄", MINE)
+    model.parse_request("要求", MINE)
+
+    assert [request["response_format"] for request in client.requests] == [ITEMS_FORMAT, ITEMS_FORMAT]
+    item_schema = ITEMS_FORMAT["json_schema"]["schema"]["$defs"]["ProposedItem"]
+    assert list(item_schema["properties"]) == list(ProposedItem.model_fields)
+    assert item_schema["additionalProperties"] is False
+
+
+def test_classify_sends_the_classification_schema_with_every_kind():
+    client = FakeGatewayClient(json.dumps({"kind": "mine"}))
+    GatewayModel(client, "gpt-test", USERS).classify("我有哪些工單？")
+
+    assert client.requests[0]["response_format"] == KIND_FORMAT
+    assert KIND_FORMAT["json_schema"]["schema"]["properties"]["kind"]["enum"] == list(KINDS)
+
+
+def test_prompts_leave_field_types_to_the_schema():
     for system in system_prompts():
-        for field in ProposedItem.model_fields:
-            assert field in system
-        assert "items" in system
+        assert "只回傳一個 JSON 物件" not in system
+        assert "status 只能是" not in system
+        assert "不要加其他欄位" not in system
+    client = FakeGatewayClient(json.dumps({"kind": "other"}))
+    GatewayModel(client, "gpt-test", USERS).classify("你好")
+    assert "只回傳一個 JSON 物件" not in client.requests[0]["messages"][0]["content"]
 
 
 def test_m1_prompt_has_no_roster_and_no_ids_beyond_the_callers_issues():
@@ -113,6 +140,22 @@ def test_prompt_lists_exactly_the_callers_issues_to_pick_from():
 def test_prompt_without_issues_says_there_is_nothing_to_pick():
     for system in system_prompts():
         assert "（沒有）" in system
+
+
+def test_h15_prompt_asks_the_model_to_flag_the_speaker_taking_the_work_and_not_bang_wo():
+    for system in system_prompts():
+        assert "說話的人（會議紀錄裡是那一行開頭的發言者，使用者的要求裡是使用者自己）" in system
+        assert ("自己接下這件事時（例如「我來」「我接手」「本人」「我這邊」「自己負責」），"
+                "assignee_is_speaker 填 true") in system
+        assert "assignee 只寫說話者以外被點名的人，沒有就不要寫" in system
+        assert "「幫我」是請別人做，不是說話者自己接，assignee_is_speaker 不要填 true" in system
+
+
+def test_h15_items_schema_has_the_speaker_flag_defaulting_to_false():
+    item_schema = ITEMS_FORMAT["json_schema"]["schema"]["$defs"]["ProposedItem"]
+
+    assert item_schema["properties"]["assignee_is_speaker"] == {
+        "default": False, "title": "Assignee Is Speaker", "type": "boolean"}
 
 
 def test_m1_prompt_asks_for_what_the_meeting_said():
@@ -223,10 +266,10 @@ def test_classify_returns_the_kind_and_counts_usage(kind):
     assert (model.calls, model.tokens) == (1, 12)
     assert spent == {"calls": 1, "tokens": 12}
     request = client.requests[0]
-    assert request["response_format"] == {"type": "json_object"}
+    assert request["response_format"] == KIND_FORMAT
     assert request["messages"][-1] == {"role": "user", "content": "一段訊息"}
     system = request["messages"][0]["content"]
-    for name in ("meeting", "request", "other", "kind"):
+    for name in KINDS:
         assert name in system
 
 
@@ -271,4 +314,3 @@ def test_classify_prompt_answers_a_question_about_the_users_own_issues_with_mine
     system = classify_system_prompt("我有哪些工單？", "mine")
 
     assert "問自己有哪些工單、手上有什麼單回 mine" in system
-    assert '{"kind": "meeting" | "request" | "mine" | "other"}' in system

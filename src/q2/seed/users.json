@@ -1,7 +1,7 @@
 [
-  {"sub": "u1001", "name": "王小明", "dept": "ec-platform", "roles": ["engineer"]},
-  {"sub": "u1002", "name": "李美玲", "dept": "ec-platform", "roles": ["engineer"]},
-  {"sub": "u1003", "name": "陳大文", "dept": "ec-search", "roles": ["engineer"]},
-  {"sub": "u1004", "name": "林雅婷", "dept": "ec-platform", "roles": ["manager"]},
-  {"sub": "u1005", "name": "張志豪", "dept": "ec-payment", "roles": ["engineer"]}
+  {"sub": "u1001", "name": "王小明", "aliases": ["小明"], "dept": "ec-platform", "roles": ["engineer"]},
+  {"sub": "u1002", "name": "李美玲", "aliases": ["美玲"], "dept": "ec-platform", "roles": ["engineer"]},
+  {"sub": "u1003", "name": "陳大文", "aliases": ["大文"], "dept": "ec-search", "roles": ["engineer"]},
+  {"sub": "u1004", "name": "林雅婷", "aliases": ["雅婷"], "dept": "ec-platform", "roles": ["manager"]},
+  {"sub": "u1005", "name": "張志豪", "aliases": ["志豪"], "dept": "ec-payment", "roles": ["engineer"]}
 ]

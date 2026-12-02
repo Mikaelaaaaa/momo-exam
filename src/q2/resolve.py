@@ -5,9 +5,6 @@ from operator import itemgetter
 from typing import NamedTuple
 
 MATCH_THRESHOLD = 0.8
-FIRST_PERSON = ("我", "自己", "我來", "我負責", "我接手")
-# 「幫我」 asks someone else to act for the speaker, so it never makes the speaker the one doing it.
-FOR_ME = "幫我"
 NAME_SEPARATORS = re.compile(r"[跟和與及、,，]")
 
 
@@ -17,22 +14,16 @@ class Match(NamedTuple):
     ratio: float | None  # None for "picked": the model chose the issue from the caller's list, nothing was scored
 
 
+class Several(NamedTuple):
+    """A reference contained in several titles, none equal to it: the user picks one of `issues`."""
+    issues: list
+
+
 def resolve_person(said, users):
-    """Subs, sorted, whose full name or given name (the name without its first character, the family name) equals
-    `said` after strip(). `users` maps sub to {name, ...}."""
+    """Subs, sorted, whose full name or one of whose aliases equals `said` after strip(). `users` maps sub to
+    {name, aliases, ...}."""
     said = said.strip()
-    return sorted(sub for sub, user in users.items() if said in (user["name"], user["name"][1:]))
-
-
-def is_first_person(said):
-    """True when `said`, stripped, is one of FIRST_PERSON."""
-    return said.strip() in FIRST_PERSON
-
-
-def says_first_person(words):
-    """True when `words` contains a FIRST_PERSON word outside 「幫我」."""
-    rest = words.replace(FOR_ME, "")
-    return any(word in rest for word in FIRST_PERSON)
+    return sorted(sub for sub, user in users.items() if said == user["name"] or said in user["aliases"])
 
 
 def said_names(said):
@@ -41,14 +32,16 @@ def said_names(said):
     return [name.strip() for name in NAME_SEPARATORS.split(said) if name.strip()]
 
 
-def said_subs(said, me, users):
-    """The sorted subs an assignee `said` names: each of said_names is a FIRST_PERSON word, which is `me`, or a name
-    for resolve_person. [] when any name matches no one (or there is none). None when a name is first person and
-    `me` is None, since who that is is unknown."""
-    names = said_names(said)
-    if me is None and any(is_first_person(name) for name in names):
-        return None
-    matches = [[me] if is_first_person(name) else resolve_person(name, users) for name in names]
+def said_people(said, users):
+    """The names an assignee `said` stands for: `said` itself, stripped, when it is someone's name or alias on the
+    roster (林和平 holds the separator 和), else said_names(said)."""
+    return [said.strip()] if resolve_person(said, users) else said_names(said)
+
+
+def said_subs(said, users):
+    """The sorted subs of every name in said_people, each by resolve_person. [] when any name matches no one (or
+    there is none)."""
+    matches = [resolve_person(name, users) for name in said_people(said, users)]
     if not matches or [] in matches:
         return []
     return sorted({sub for subs in matches for sub in subs})
@@ -58,14 +51,16 @@ def compact(text):
     return "".join(text.split())
 
 
-def match_issue(ref, issues, scope_ids):
-    """The issue `ref` refers to, or None.
+def match_issue(ref, issues):
+    """The issue among `issues` (the caller's, so no one else's issue is ever found) `ref` refers to, a Several, or
+    None.
 
     1. `ref` (stripped) equals an issue_id: method "id", ratio 1.0.
     2. Otherwise, with whitespace removed from both, `ref` contains a title or a title contains `ref`: method
-       "contains", the containing issue with the highest difflib ratio.
-    3. Otherwise the issue with the highest difflib ratio over all issues, if it reaches MATCH_THRESHOLD: "similar".
-    Ratios are difflib.SequenceMatcher ratios of the whitespace-free strings; on a tie the issue in `scope_ids`
+       "contains", when exactly one title equals `ref` that issue, else when exactly one issue contains it that
+       one, else Several of every containing issue in the order of `issues`.
+    3. Otherwise the issue with the highest difflib ratio, if it reaches MATCH_THRESHOLD: "similar".
+    Ratios are difflib.SequenceMatcher ratios of the whitespace-free strings; on a tie the first issue in `issues`
     wins. A blank `ref` refers to nothing."""
     for issue in issues:
         if issue["issue_id"] == ref.strip():
@@ -76,11 +71,14 @@ def match_issue(ref, issues, scope_ids):
     scored = []
     for issue in issues:
         title = compact(issue["title"])
-        scored.append((difflib.SequenceMatcher(None, key, title).ratio(), issue["issue_id"] in scope_ids,
-                       key in title or title in key, issue))
-    containing = [s for s in scored if s[2]]
+        scored.append((difflib.SequenceMatcher(None, key, title).ratio(), key in title or title in key, issue))
+    containing = [s for s in scored if s[1]]
+    exact = [s for s in containing if compact(s[2]["title"]) == key]
+    if len(exact) == 1:
+        return Match(exact[0][2], "contains", exact[0][0])
+    if len(containing) == 1:
+        return Match(containing[0][2], "contains", containing[0][0])
     if containing:
-        ratio, _, _, issue = max(containing, key=itemgetter(0, 1))
-        return Match(issue, "contains", ratio)
-    ratio, _, _, issue = max(scored, key=itemgetter(0, 1), default=(0.0, False, False, None))
+        return Several([s[2] for s in containing])
+    ratio, _, issue = max(scored, key=itemgetter(0), default=(0.0, False, None))
     return Match(issue, "similar", ratio) if ratio >= MATCH_THRESHOLD else None

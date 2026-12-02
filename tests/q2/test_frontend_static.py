@@ -19,7 +19,7 @@ REQUIRED_TESTIDS = [
     "card-line-issue", "example-m1", "example-m3", "example-b", "file-input", "file-chip", "issue-reporter", "issue-assignee",
 ]
 GONE_TESTIDS = ["mode-meeting", "mode-request", "blocked-item", "blocked-notice", "blocked-reason"]
-CONTRACT_PATHS = {"/login", "/logout", "/me", "/conversation", "/issues/mine", "/chat",
+CONTRACT_PATHS = {"/login", "/logout", "/me", "/config", "/conversation", "/issues/mine", "/chat",
                   "/cards/", "/card", "/submit", "/cancel"}
 KEY_TEXTS = ["確認卡", "送出", "取消", "出自：","對應工單：", "建立者固定是你", "我的工單", "登出", "試試看"]
 
@@ -144,6 +144,17 @@ def test_blocked_groups_show_only_label_tag_and_sentences_never_the_reason(page)
     assert re.findall(r"\bb\.reason\b|\bg\.reason\b|不合 schema", script) == []
 
 
+def test_h21_a_line_left_disabled_shows_the_servers_outcome_label_not_unwritten(page):
+    """H21/C2: a disabled line reads 已停用 (cards.OUTCOME_LABELS, from the server), a blocked one 未寫入 with its
+    reason."""
+    script = "".join(page.scripts)
+    outcome_line = re.search(r"function outcomeLine\([^)]*\)\{.*?\n\}", script, re.S).group(0)
+
+    assert 'if (item.outcome === "disabled") return el("div",{...attrs, class:"no"}, "－ " + name + "　" + ' \
+           'item.outcome_label);' in outcome_line
+    assert "已停用" not in script
+
+
 def test_submit_is_disabled_while_an_enabled_create_line_has_a_blank_title_or_no_assignee(page):
     script = "".join(page.scripts)
 
@@ -168,11 +179,26 @@ def test_a_request_card_submits_only_once_a_line_differs_from_its_before_values(
 def test_the_field_to_pick_starts_on_an_empty_please_choose_option_that_cannot_be_sent(page):
     script = "".join(page.scripts)
 
-    assert 'if (item.pick === "status") st.append(el("option",{value:""},"請選擇"));' in script
-    assert 'st.value = item.pick === "status" ? "" : item.status.value;' in script
+    assert 'const pickSt = item.pick === "status" || item.status.value === null;' in script
+    assert 'if (pickSt) st.append(el("option",{value:""},"請選擇"));' in script
+    assert 'st.value = pickSt ? "" : item.status.value;' in script
     assert 'item.assignee.value === null || item.pick === "assignee"' in script
     assert 'title.classList.toggle("pick", item.pick === "title");' in script
     assert "row.querySelector('select.pick option[value=\"\"]:checked') !== null" in script
+
+
+def test_s1_an_issue_still_to_pick_starts_on_please_choose_and_keeps_submit_disabled(page):
+    script = "".join(page.scripts)
+    issue_line = re.search(r"function issueLine\([^)]*\)\{.*?\n\}", script, re.S).group(0)
+    repoint = re.search(r"function repoint\([^)]*\)\{.*?\n\}", script, re.S).group(0)
+
+    assert 'if (unpicked) pick.append(el("option",{value:"",disabled:""},"請選擇"));' in issue_line
+    assert 'pick.value = unpicked ? "" : issue.id;' in issue_line
+    assert 'pick.classList.toggle("pick", unpicked);' in issue_line
+    assert "row.querySelector('select.pick option[value=\"\"]:checked') !== null" in script
+    for field in ("assignee", "status"):
+        assert f"row.querySelector('[data-field=\"{field}\"]').value = " in repoint
+    assert "updateCount(box);" in repoint
 
 
 def test_a_reply_without_a_card_is_shown_as_a_message(page):
@@ -212,19 +238,21 @@ def test_examples_fill_the_contract_fixtures(page):
     assert "購物車頁載入過慢那張先撤掉" in script
 
 
-def test_upload_limit_equals_the_server_byte_limit(page):
+def test_upload_limit_is_read_from_the_server_config(page):
     script = "".join(page.scripts)
 
-    assert re.findall(r"const MAX_UPLOAD_BYTES = (\d+);", script) == [str(MAX_CHAT_BYTES)]
+    assert "MAX_UPLOAD_BYTES" not in script
+    assert str(MAX_CHAT_BYTES) not in script
+    assert 'config = await api("GET", "/config");' in script
 
 
 def test_picked_file_is_checked_by_size_before_it_is_read(page):
     script = "".join(page.scripts)
     picked = script[script.index("async function pickFile(){"):]
 
-    assert "if (f.size > MAX_UPLOAD_BYTES) { rejectFile(" in picked
-    assert picked.index("f.size > MAX_UPLOAD_BYTES") < picked.index("f.arrayBuffer()")
-    assert '"檔案超過上限 " + MAX_UPLOAD_BYTES / 1024 + " KB，沒有上傳"' in script
+    assert "if (f.size > config.max_upload_bytes) { rejectFile(" in picked
+    assert picked.index("f.size > config.max_upload_bytes") < picked.index("f.arrayBuffer()")
+    assert '"檔案超過上限 " + config.max_upload_bytes / 1024 + " KB，沒有上傳"' in script
     assert "f.text()" not in script
 
 

@@ -10,8 +10,8 @@ class IssueTools:
         self.sub = sub
 
     def can_update(self, issue):
-        """True when sub is the issue's assignee or reporter."""
-        return self.sub in (issue["assignee"], issue["reporter"])
+        """True when the issue is one of store.in_scope(sub)."""
+        return any(i["issue_id"] == issue["issue_id"] for i in self.store.in_scope(self.sub))
 
     def search_my_issues(self, query=""):
         """Issues where sub is assignee or reporter, whose title contains `query` (all of them for "")."""
