@@ -2,6 +2,7 @@ import json
 
 import pytest
 
+from q2 import audit
 from q2.domain import ModelOutputError
 from q2.mock_model import MockModel, UnknownMeetingError
 from q2.store import FIELDS, IssueStore
@@ -88,6 +89,32 @@ def test_m5_fixture_names_an_issue_by_title_only():
 
     assert items == [{"action": "update", "title": "搜尋結果排序改版", "status": "done",
                       "source": "王小明：搜尋結果排序改版那張改成已完成。"}]
+
+
+@pytest.mark.parametrize("text,kind", [
+    (meeting("m1-weekly"), "meeting"),
+    (meeting("m4-no-items") + "\n  ", "meeting"),
+    ("把 ISSUE-2 撤回", "request"),
+    ("幫我開一張新單：結帳頁加上發票載具欄位", "request"),
+    ("今天天氣很好", "other"),
+])
+def test_mock_classify_reads_meeting_fixture_request_or_other(text, kind):
+    model = MockModel.from_fixtures(FIXTURES)
+
+    assert model.classify(text) == kind
+    assert model.calls == 1
+
+
+def test_mock_classify_counts_one_call_toward_the_request_usage():
+    model = MockModel.from_fixtures(FIXTURES)
+    spent = {"calls": 0, "tokens": 0}
+    token = audit.model_usage.set(spent)
+    try:
+        model.classify("今天天氣很好")
+    finally:
+        audit.model_usage.reset(token)
+
+    assert spent == {"calls": 1, "tokens": 0}
 
 
 def test_requests_section_is_not_mapped_as_a_meeting():

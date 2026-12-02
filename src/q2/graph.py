@@ -18,6 +18,7 @@ NO_MATCH = "找不到對應的工單"
 FLOW_B_CREATE = "流程 B 只能修改既有工單"
 NOTHING_TO_CHANGE = "沒有要改的欄位"
 IN_SUBMISSION = "已在送出中"
+OTHER_REPLY = "我只處理會議紀錄或單張工單的修改。請貼上會議紀錄，或說明要改哪一張工單。"
 
 # shortcut: one in-process lock per thread_id kept for the process lifetime, fine for a single pod; with several pods
 # only the store's claim keeps a second submit from writing, so move this to a store-side lock then.
@@ -75,10 +76,13 @@ class State(TypedDict, total=False):
     proposal: dict
     status: str
     result: dict
+    reply: str
 
 
 class TaskManager:
-    """The task_manager graph. kind "meeting" (flow A) runs parse, match, check; kind "request" (flow B) skips match.
+    """The task_manager graph. A thread started without a kind (chat) first asks the model to classify the text:
+    "meeting" and "request" continue to parse, "other" ends at answer with OTHER_REPLY and no proposal.
+    kind "meeting" (flow A) runs parse, match, check; kind "request" (flow B) skips match.
     The graph stops at confirm until the user submits or cancels, so nothing is written before that."""
 
     def __init__(self, model, store, users, checkpointer):
@@ -86,16 +90,32 @@ class TaskManager:
         self.store = store
         self.users = users
         builder = StateGraph(State)
+        builder.add_node("classify", self.classify)
+        builder.add_node("answer", self.answer)
         builder.add_node("parse", self.parse)
         builder.add_node("match", self.match)
         builder.add_node("check", self.check)
         builder.add_node("confirm", self.confirm)
-        builder.add_edge(START, "parse")
+        builder.add_conditional_edges(START, self.at_start, ["classify", "parse"])
+        builder.add_conditional_edges("classify", self.after_classify, ["parse", "answer"])
+        builder.add_edge("answer", END)
         builder.add_conditional_edges("parse", self.after_parse, ["match", "check"])
         builder.add_edge("match", "check")
         builder.add_edge("check", "confirm")
         builder.add_edge("confirm", END)
         self.graph = builder.compile(checkpointer=checkpointer)
+
+    def at_start(self, state):
+        return "parse" if "kind" in state else "classify"
+
+    def classify(self, state):
+        return {"kind": self.model.classify(state["text"])}
+
+    def after_classify(self, state):
+        return "answer" if state["kind"] == "other" else "parse"
+
+    def answer(self, state):
+        return {"status": "answered", "reply": OTHER_REPLY}
 
     def parse(self, state):
         """Call the model once (extract for "meeting", parse_request for "request") and validate each item as a
@@ -219,12 +239,19 @@ class TaskManager:
                                 {"configurable": {"thread_id": thread_id}})
         return Proposal.model_validate(out["proposal"])
 
+    def chat(self, thread_id, sub, text):
+        """Run the graph from classify; returns the kind the model chose. card(thread_id) has the outcome."""
+        out = self.graph.invoke({"thread_id": thread_id, "sub": sub, "text": text},
+                                {"configurable": {"thread_id": thread_id}})
+        return out["kind"]
+
     def card(self, thread_id):
-        """{sub, kind, text, status, proposal, result} of the thread, or None when it does not exist."""
+        """{sub, kind, text, status, proposal, result, reply} of the thread, or None when it does not exist.
+        reply is set only for kind "other", whose proposal and result stay None."""
         values = self.graph.get_state({"configurable": {"thread_id": thread_id}}).values
         if not values:
             return None
-        return {k: values.get(k) for k in ("sub", "kind", "text", "status", "proposal", "result")}
+        return {k: values.get(k) for k in ("sub", "kind", "text", "status", "proposal", "result", "reply")}
 
     def submit(self, thread_id, submission):
         return self.resume(thread_id, {"action": "submit", "submission": submission.model_dump()})

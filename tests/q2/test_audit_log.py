@@ -272,6 +272,32 @@ def test_blocked_reasons_in_the_log_never_hold_what_the_model_wrote(settings, to
     assert [line for line in lines(audit_log) if MODEL_SENTENCE in line] == []
 
 
+FILE_NAME = "客戶張三-個資.md"
+TYPED = "這是使用者打的說明文字"
+
+
+@pytest.mark.parametrize("text,file,kind,has_file", [
+    (meeting("m1-weekly"), None, "meeting", False),
+    ("", {"name": FILE_NAME, "content": meeting("m1-weekly")}, "meeting", True),
+    (TYPED, {"name": FILE_NAME, "content": "附件裡的一段話"}, "other", True),
+    ("把 ISSUE-2 撤回", None, "request", False),
+], ids=["meeting-text", "meeting-file", "other-text-and-file", "request"])
+def test_chat_line_has_kind_and_has_file_but_never_the_text_file_name_or_content(
+        client, tokens, audit_log, text, file, kind, has_file):
+    response = client.post("/chat", json={"text": text, "file": file}, headers=tokens.headers("u1001"))
+    assert response.status_code in (200, 201), response.text
+
+    [entry] = entries_for(audit_log, "/chat")
+    assert entry["kind"] == kind
+    assert entry["has_file"] is has_file
+    assert entry["thread_id"] == response.json()["thread_id"]
+    sent = text if file is None else (file["content"] if not text else f"{text}\n\n{file['content']}")
+    assert entry["meeting_sha256"] == hashlib.sha256(sent.encode("utf-8")).hexdigest()
+    [raw] = [line for line in lines(audit_log) if '"/chat"' in line]
+    for secret in (meeting("m1-weekly").splitlines()[0], FILE_NAME, TYPED, "附件裡的一段話", "撤回"):
+        assert secret not in raw
+
+
 def test_log_never_holds_jwt_gateway_key_meeting_text_or_source_sentence(client, tokens, settings, audit_log):
     token = tokens.token("u1001")
     headers = {"Authorization": f"Bearer {token}"}

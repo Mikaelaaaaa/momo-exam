@@ -53,6 +53,16 @@ class TextBody(BaseModel):
     text: str
 
 
+class ChatFile(BaseModel):
+    name: str
+    content: str
+
+
+class ChatBody(BaseModel):
+    text: str
+    file: ChatFile | None
+
+
 class CardIndex:
     """thread_id to (sub, kind, content sha256), in the checkpoint database. Owner checks, P7's list and paste dedup."""
 
@@ -183,11 +193,11 @@ def paste_hash(text):
     return hashlib.sha256("\n".join(line.rstrip() for line in lines).strip().encode("utf-8")).hexdigest()
 
 
-def propose_or_502(request, thread_id, sub, kind, text):
-    """TaskManager.propose, with a model answer nothing can be read from, or a failed gateway call (error status,
-    timeout, connection), turned into 502 and noted for the audit."""
+def propose_or_502(request, step, *args):
+    """step(*args), a TaskManager method that calls the model (propose or chat), with a model answer nothing can be
+    read from, or a failed gateway call (error status, timeout, connection), turned into 502 and noted for the audit."""
     try:
-        return request.app.state.tm.propose(thread_id, sub, kind, text)
+        return step(*args)
     except ModelOutputError as e:
         audit.note(request, error_type=type(e).__name__)
         raise HTTPException(502, f"模型輸出無法使用：{type(e).__name__}") from e
@@ -211,7 +221,7 @@ def post_meeting(body: TextBody, request: Request, claims: dict = Depends(curren
             code = 200
         else:
             thread_id = str(uuid.uuid4())
-            proposal = propose_or_502(request, thread_id, claims["sub"], "meeting", body.text)
+            proposal = propose_or_502(request, tm.propose, thread_id, claims["sub"], "meeting", body.text)
             index.add(thread_id, claims["sub"], "meeting", content_hash)
             code = 201
     audit.note(request, thread_id=thread_id, proposal=proposal)
@@ -222,11 +232,56 @@ def post_meeting(body: TextBody, request: Request, claims: dict = Depends(curren
 def post_request(body: TextBody, request: Request, claims: dict = Depends(current_claims)):
     """Flow B. 200 {thread_id, proposal}; 502 with no card when the model output is unusable."""
     thread_id = str(uuid.uuid4())
-    proposal = propose_or_502(request, thread_id, claims["sub"], "request", body.text)
+    proposal = propose_or_502(request, request.app.state.tm.propose, thread_id, claims["sub"], "request", body.text)
     request.app.state.index.add(thread_id, claims["sub"], "request",
                                 hashlib.sha256(body.text.encode("utf-8")).hexdigest())
     audit.note(request, thread_id=thread_id, proposal=proposal)
     return {"thread_id": thread_id, "proposal": proposal.model_dump()}
+
+
+def chat_text(body):
+    """What /chat classifies: the file's content, preceded by the typed text and a blank line when that is not
+    empty. 422 for a file not named .txt or .md, or when nothing is left to send."""
+    if body.file is None:
+        text = body.text
+    else:
+        suffix = Path(body.file.name).suffix.lower()
+        if suffix not in (".txt", ".md"):
+            raise HTTPException(422, f"只收 .txt 或 .md 檔案，收到的副檔名是 {suffix or '（沒有副檔名）'}")
+        text = f"{body.text.strip()}\n\n{body.file.content}" if body.text.strip() else body.file.content
+    if not text.strip():
+        raise HTTPException(422, "沒有要送出的內容")
+    return text
+
+
+@router.post("/chat")
+def post_chat(body: ChatBody, request: Request, claims: dict = Depends(current_claims)):
+    """One entry for everything the user sends. The graph's first node classifies the text (chat_text) as meeting,
+    request or other. meeting and request: {thread_id, kind, card}, 201 for a new meeting, 200 with the earlier thread
+    and no model call when the same user sent the same meeting (paste_hash) before, 200 for a request. other: 200
+    {thread_id, kind: "other", reply, card: null}. 502 with no thread when the model output is unusable."""
+    audit.note(request, has_file=body.file is not None)
+    text = chat_text(body)
+    audit.note(request, meeting_text=text)
+    content_hash = paste_hash(text)
+    index, tm = request.app.state.index, request.app.state.tm
+    with paste_lock(claims["sub"], content_hash):
+        thread_id = index.find(claims["sub"], content_hash)
+        if thread_id is not None:
+            code = 200
+        else:
+            thread_id = str(uuid.uuid4())
+            kind = propose_or_502(request, tm.chat, thread_id, claims["sub"], text)
+            index.add(thread_id, claims["sub"], kind, content_hash)
+            code = 201 if kind == "meeting" else 200
+    card = tm.card(thread_id)
+    audit.note(request, thread_id=thread_id, kind=card["kind"])
+    if card["kind"] == "other":
+        return JSONResponse({"thread_id": thread_id, "kind": "other", "reply": card["reply"], "card": None},
+                            status_code=code)
+    audit.note(request, proposal=Proposal.model_validate(card["proposal"]))
+    return JSONResponse({"thread_id": thread_id, "kind": card["kind"],
+                         "card": render(thread_id, card, request.app.state.settings.users)}, status_code=code)
 
 
 @router.get("/cards")
@@ -277,13 +332,15 @@ def me(request: Request, claims: dict = Depends(current_claims)):
 
 @router.get("/conversation")
 def conversation(request: Request, claims: dict = Depends(current_claims)):
-    """The caller's threads, oldest first: [{thread_id, kind, text, card}], text being what the user sent and card
-    cards.render of the thread's current state."""
+    """The caller's threads, oldest first: [{thread_id, kind, text, reply, card}], text being what the user sent, reply
+    the answer to a kind "other" message (else null) and card cards.render of the thread's current state (null for
+    kind "other")."""
     tm, users = request.app.state.tm, request.app.state.settings.users
     entries = []
     for c in reversed(request.app.state.index.mine(claims["sub"])):
         card = tm.card(c["thread_id"])
-        entries.append({**c, "text": card["text"], "card": render(c["thread_id"], card, users)})
+        rendered = None if c["kind"] == "other" else render(c["thread_id"], card, users)
+        entries.append({**c, "text": card["text"], "reply": card["reply"], "card": rendered})
     return entries
 
 

@@ -5,7 +5,7 @@ import pytest
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from q2.domain import load_users
-from q2.graph import MATCH_THRESHOLD, TaskManager
+from q2.graph import MATCH_THRESHOLD, OTHER_REPLY, TaskManager
 from q2.mock_model import MockModel
 from q2.store import IssueStore
 
@@ -335,6 +335,45 @@ def test_flow_b_someone_elses_issue_is_blocked(tm, store):
     assert [(b.issue_id, b.reason, b.source) for b in proposal.blocked] == [
         ("ISSUE-6", OUT_OF_SCOPE, "把 ISSUE-6 改成已完成")]
     assert store.all() == before
+
+
+def test_chat_classifies_a_meeting_then_runs_flow_a(tm, store, mock_model):
+    before = store.all()
+
+    kind = tm.chat("t1", "u1001", meeting("m1-weekly"))
+
+    card = tm.card("t1")
+    assert kind == card["kind"] == "meeting"
+    assert card["status"] == "open"
+    assert card["reply"] is None
+    assert card["proposal"] == tm.propose("t2", "u1001", "meeting", meeting("m1-weekly")).model_dump()
+    assert mock_model.calls == 3
+    assert store.all() == before
+
+
+def test_chat_classifies_a_request_then_runs_flow_b(tm):
+    kind = tm.chat("t1", "u1001", "把 ISSUE-3 改成已撤回")
+
+    card = tm.card("t1")
+    assert kind == card["kind"] == "request"
+    assert [(i["issue_id"], i["fields"]["status"]) for i in card["proposal"]["items"]] == [("ISSUE-3", "withdrawn")]
+
+
+def test_chat_other_ends_with_the_reply_and_no_proposal(tm, mock_model):
+    kind = tm.chat("t1", "u1001", "今天天氣很好")
+
+    card = tm.card("t1")
+    assert kind == "other"
+    assert card == {"sub": "u1001", "kind": "other", "text": "今天天氣很好", "status": "answered",
+                    "proposal": None, "result": None, "reply": OTHER_REPLY}
+    assert mock_model.calls == 1
+
+
+def test_propose_with_a_kind_does_not_classify(tm, mock_model):
+    tm.propose("t1", "u1001", "request", "今天天氣很好")
+
+    assert tm.card("t1")["kind"] == "request"
+    assert mock_model.calls == 1
 
 
 def test_flow_b_does_not_title_match(store, checkpointer):

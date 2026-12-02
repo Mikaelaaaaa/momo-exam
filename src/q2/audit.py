@@ -16,7 +16,8 @@ def note(request, **fields):
     """Attach facts to the current request for its audit line. Handlers note these keys:
     claims (verified JWT claims dict), thread_id, meeting_text (the pasted text; the log keeps only its sha256 and
     length), proposal (Proposal), submission (Submission), result (SubmitResult), error_type (class name of the
-    model output error behind a 502)."""
+    model output error behind a 502), kind (what /chat classified the message as) and has_file (whether /chat got a
+    file; its name and content are never noted)."""
     request.scope.setdefault("audit", {}).update(fields)
 
 
@@ -79,8 +80,9 @@ def describe(noted):
         text = noted["meeting_text"]
         entry["meeting_sha256"] = hashlib.sha256(text.encode("utf-8")).hexdigest()
         entry["meeting_chars"] = len(text)
-    if "error_type" in noted:
-        entry["error_type"] = noted["error_type"]
+    for key in ("error_type", "kind", "has_file"):
+        if key in noted:
+            entry[key] = noted[key]
     proposal = noted.get("proposal")
     if proposal is not None:
         entry["proposed"] = [{"index": item.index, "action": item.action, "issue_id": item.issue_id,

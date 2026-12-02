@@ -31,6 +31,16 @@ class MockModel:
         outputs = json.loads((root / "model_outputs.json").read_text(encoding="utf-8"))
         return cls(meetings, outputs)
 
+    def classify(self, text):
+        """"meeting" for a fixture meeting, "request" for a scripted request or a REQUEST_PATTERN match, else "other"."""
+        self.calls += 1
+        audit.add_model_usage(1, 0)
+        if text.strip() in self.meetings:
+            return "meeting"
+        if text.strip() in self.outputs["requests"] or REQUEST_PATTERN.search(text):
+            return "request"
+        return "other"
+
     def extract(self, text):
         self.calls += 1
         audit.add_model_usage(1, 0)

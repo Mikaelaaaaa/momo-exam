@@ -131,6 +131,37 @@ def test_response_without_usage_counts_no_tokens():
     assert (model.calls, model.tokens) == (1, 0)
 
 
+@pytest.mark.parametrize("kind", ["meeting", "request", "other"])
+def test_classify_returns_the_kind_and_counts_usage(kind):
+    client = FakeGatewayClient(json.dumps({"kind": kind}), total_tokens=12)
+    model = GatewayModel(client, "gpt-test", USERS)
+    spent = {"calls": 0, "tokens": 0}
+    token = audit.model_usage.set(spent)
+    try:
+        assert model.classify("一段訊息") == kind
+    finally:
+        audit.model_usage.reset(token)
+
+    assert (model.calls, model.tokens) == (1, 12)
+    assert spent == {"calls": 1, "tokens": 12}
+    request = client.requests[0]
+    assert request["response_format"] == {"type": "json_object"}
+    assert request["messages"][-1] == {"role": "user", "content": "一段訊息"}
+    system = request["messages"][0]["content"]
+    for name in ("meeting", "request", "other", "kind"):
+        assert name in system
+
+
+@pytest.mark.parametrize("content", ["not json {", json.dumps({"kind": "chitchat"}), json.dumps({"type": "meeting"}),
+                                     json.dumps(["meeting"])])
+def test_classify_with_bad_json_or_an_unknown_kind_raises_naming_the_alias(content):
+    model = GatewayModel(FakeGatewayClient(content), "gpt-test", USERS)
+
+    with pytest.raises(ModelOutputError, match="gpt-test"):
+        model.classify("一段訊息")
+    assert model.calls == 1
+
+
 @pytest.mark.parametrize("content", [json.dumps([ITEMS[0]]), json.dumps({"todo": ITEMS}), json.dumps({"items": "x"})])
 def test_json_without_an_items_list_raises_naming_the_alias(content):
     model = GatewayModel(FakeGatewayClient(content), "gpt-test", USERS)

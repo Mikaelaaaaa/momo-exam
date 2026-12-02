@@ -519,6 +519,43 @@ def test_f_conversation_lists_my_threads_oldest_first_and_nobody_elses(server):
     assert {t["thread_id"] for t in others.json()}.isdisjoint({first.json()["thread_id"], second["thread_id"]})
 
 
+def test_f5_1_chat_meeting_over_cookie_and_origin_is_a_201_card_then_a_200_repeat(service):
+    server = service["base"]
+    me = login(server, "u1002")
+    body = {"text": "", "file": {"name": "injection.txt", "content": meeting("m3-injection")}}
+
+    first = httpx.post(f"{server}/chat", json=body, headers=me, timeout=30)
+    again = httpx.post(f"{server}/chat", json=body, headers=me, timeout=30)
+
+    assert first.status_code == 201, first.text
+    assert first.json()["kind"] == "meeting"
+    assert first.json()["card"]["template"]["name"] == "meeting-proposal"
+    assert again.status_code == 200, again.text
+    assert again.json()["thread_id"] == first.json()["thread_id"]
+    deadline = time.monotonic() + 5
+    chats = []
+    while time.monotonic() < deadline and len(chats) < 2:
+        time.sleep(0.1)
+        chats = [e for e in audit_lines(service["log"])
+                 if e["path"] == "/chat" and e["thread_id"] == first.json()["thread_id"]]
+    assert [(e["kind"], e["has_file"], e["model_calls"]) for e in chats] == [
+        ("meeting", True, 2), ("meeting", True, 0)], service["log"].read_text(encoding="utf-8")[-2000:]
+
+
+def test_f5_1_chat_small_talk_gets_a_reply_and_shows_in_the_conversation(server):
+    me = login(server, "u1005")
+
+    r = httpx.post(f"{server}/chat", json={"text": "你好，今天要做什麼？", "file": None}, headers=me, timeout=30)
+
+    assert r.status_code == 200, r.text
+    assert r.json()["kind"] == "other"
+    assert r.json()["card"] is None
+    assert r.json()["reply"]
+    listed = httpx.get(f"{server}/conversation", headers=me).json()
+    assert {"thread_id": r.json()["thread_id"], "kind": "other", "text": "你好，今天要做什麼？",
+            "reply": r.json()["reply"], "card": None} in listed
+
+
 def test_f_dev_login_is_gone(server):
     r = httpx.post(f"{server}/dev/login", json={"sub": "u1001"})
 
