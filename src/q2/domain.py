@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 
 Status = Literal["todo", "in_progress", "done", "withdrawn"]
 Action = Literal["create", "update"]
-MatchMethod = Literal["id", "contains", "similar"]
+MatchMethod = Literal["picked", "id", "contains", "similar"]
 
 # Every reason and reply text shown to the user, defined once (m-contract.md).
 OUT_OF_SCOPE = "這張工單不在你的範圍"
@@ -28,10 +28,12 @@ class Strict(BaseModel):
 
 class ProposedItem(Strict):
     """One item as the model extracted it, in the meeting's own words: people by name, issues by a short description
-    (`issue_ref`), never a sub or an issue_id. Any extra key, such as `issue_id`, fails validation."""
+    (`issue_ref`), never a sub. `issue_id` is set only when the model picked the issue from the list of the caller's
+    issues it was shown; the server still checks it is one of them. Any extra key fails validation."""
 
     action: Action
     issue_ref: str | None = None
+    issue_id: str | None = None
     all_issues: bool = False
     title: str | None = None
     assignee: str | None = None

@@ -51,9 +51,9 @@ class StubModel:
 class SlowModel(MockModel):
     """MockModel whose extract takes long enough for two requests to overlap inside it."""
 
-    def extract(self, text):
+    def extract(self, text, issues):
         time.sleep(0.2)
-        return super().extract(text)
+        return super().extract(text, issues)
 
 
 MODEL_SENTENCE = "王小明說客戶張三的身分證 A123456789 要在週五前處理"
@@ -64,7 +64,7 @@ class EchoingModel:
 
     alias = "echo"
 
-    def extract(self, text):
+    def extract(self, text, issues):
         return [MODEL_SENTENCE,
                 {"action": "create", "title": "新單", "assignee": "u1001", "status": MODEL_SENTENCE, "source": "s"},
                 {"action": "create", "title": "新單", "assignee": MODEL_SENTENCE, "status": "todo", "source": "s"}]

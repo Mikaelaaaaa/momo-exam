@@ -23,13 +23,16 @@ class FakeModel:
     def __init__(self, items):
         self.items = items
         self.calls = 0
+        self.issues_seen = []
 
-    def extract(self, text):
+    def extract(self, text, issues):
         self.calls += 1
+        self.issues_seen.append(issues)
         return [dict(i) for i in self.items]
 
-    def parse_request(self, text):
+    def parse_request(self, text, issues):
         self.calls += 1
+        self.issues_seen.append(issues)
         return [dict(i) for i in self.items]
 
 
@@ -39,10 +42,10 @@ class RawModel:
     def __init__(self, items):
         self.items = items
 
-    def extract(self, text):
+    def extract(self, text, issues):
         return list(self.items)
 
-    def parse_request(self, text):
+    def parse_request(self, text, issues):
         return list(self.items)
 
 
@@ -130,6 +133,71 @@ def test_create_card_resolves_the_given_name_and_has_no_before_or_version(tm):
     assert invoice.fields.model_dump() == {"title": "結帳頁加上發票載具欄位", "assignee": "u1002", "status": "todo"}
     assert (invoice.assignee_said, invoice.assignee_candidates, invoice.note) == ("美玲", None, None)
     assert (invoice.issue_ref, invoice.match_method, invoice.match_ratio) == (None, None, None)
+
+
+def test_model_is_shown_only_the_callers_issues_by_id_and_title(store, checkpointer):
+    model = FakeModel([VALID_CREATE])
+    tm = manager(model, store, checkpointer)
+    tm.propose("t1", "u1001", "meeting", "任何紀錄")
+    tm.propose("t2", "u1001", "request", "任何要求")
+
+    mine = [{"issue_id": i["issue_id"], "title": i["title"]} for i in store.in_scope("u1001")]
+    assert model.issues_seen == [mine, mine]
+    assert "ISSUE-6" not in {i["issue_id"] for i in mine}
+
+
+def test_a1_real_wording_is_mapped_by_the_issue_the_model_picked(tm, store):
+    # The wording 優惠券折抵算錯那張 neither contains nor is contained in ISSUE-1's title and scores below 0.8.
+    proposal = tm.propose("t1", "u1001", "meeting", meeting("m7-real-wording"))
+
+    assert [(i.action, i.issue_id, i.issue_ref, i.match_method, i.match_ratio, i.fields.status)
+            for i in proposal.items] == [("update", "ISSUE-1", "優惠券折抵算錯那張", "picked", None, "done")]
+    assert proposal.blocked == []
+
+
+def test_a1_same_wording_without_a_picked_issue_finds_nothing(store, checkpointer):
+    model = FakeModel([{"action": "update", "issue_ref": "優惠券折抵算錯那張", "status": "done", "source": "某句話"}])
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", "任何紀錄")
+
+    assert [(b.issue_id, b.reason) for b in proposal.blocked] == [(None, NO_MATCH)]
+
+
+def test_a2_real_request_wording_is_mapped_by_the_issue_the_model_picked(tm):
+    proposal = tm.propose("t1", "u1001", "request", "購物車頁那張先撤掉")
+
+    assert [(i.action, i.issue_id, i.match_method, i.fields.status) for i in proposal.items] == [
+        ("update", "ISSUE-2", "picked", "withdrawn")]
+    assert proposal.blocked == []
+
+
+@pytest.mark.parametrize("kind", ["meeting", "request"])
+@pytest.mark.parametrize("picked", ["ISSUE-6", "ISSUE-99"])
+def test_picked_issue_outside_the_callers_list_is_blocked_without_naming_it(store, checkpointer, kind, picked):
+    model = FakeModel([{"action": "update", "issue_ref": "退款那張", "issue_id": picked, "status": "done",
+                        "source": "某句話"}])
+    before = store.all()
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", kind, "某句話")
+
+    assert proposal.items == []
+    assert [(b.issue_id, b.reason) for b in proposal.blocked] == [(None, OUT_OF_SCOPE)]
+    assert store.all() == before
+
+
+def test_picked_issue_wins_over_a_title_match_on_another_issue(store, checkpointer):
+    model = FakeModel([{"action": "update", "issue_ref": "購物車頁載入過慢", "issue_id": "ISSUE-1",
+                        "status": "done", "source": "某句話"}])
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", "任何紀錄")
+
+    assert [(i.issue_id, i.match_method) for i in proposal.items] == [("ISSUE-1", "picked")]
+
+
+def test_create_with_a_picked_issue_becomes_an_update_of_it(store, checkpointer):
+    model = FakeModel([{"action": "create", "title": "購物車頁改版", "issue_id": "ISSUE-2", "status": "in_progress",
+                        "source": "某句話"}])
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", "任何紀錄")
+
+    assert [(i.action, i.issue_id, i.match_method, i.fields.title) for i in proposal.items] == [
+        ("update", "ISSUE-2", "picked", "購物車頁改版")]
 
 
 def test_m2_all_done_is_blocked_whole(tm, store):
@@ -272,7 +340,8 @@ def test_flow_a_create_without_title_is_blocked_and_others_stay(store, checkpoin
 
 
 @pytest.mark.parametrize(("bad", "source", "named"), [
-    ({"action": "update", "issue_id": "ISSUE-1", "status": "done", "source": "改 ISSUE-1"}, "改 ISSUE-1", "issue_id"),
+    ({"action": "update", "issue_ref": "ISSUE-1", "assignee_sub": "u1002", "status": "done", "source": "改 ISSUE-1"},
+     "改 ISSUE-1", "assignee_sub"),
     ({"action": "update", "issue_ref": 123, "status": "done", "source": "改 123"}, "改 123", "issue_ref"),
     ({"action": "update", "issue_ref": "ISSUE-1", "status": "done", "source": 456}, "", "source"),
     ({"action": "update", "issue_ref": "ISSUE-1", "status": "done", "source": None}, "", "source"),

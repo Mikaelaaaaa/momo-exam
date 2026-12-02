@@ -8,8 +8,8 @@ MATCH_THRESHOLD = 0.8
 
 class Match(NamedTuple):
     issue: dict
-    method: str  # "id", "contains" or "similar"
-    ratio: float
+    method: str  # "picked", "id", "contains" or "similar"
+    ratio: float | None  # None for "picked": the model chose the issue from the caller's list, nothing was scored
 
 
 def resolve_person(said, users):

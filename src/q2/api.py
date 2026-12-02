@@ -271,8 +271,8 @@ def chat_text(body):
 @router.post("/chat")
 def post_chat(body: ChatBody, request: Request, claims: dict = Depends(current_claims)):
     """One entry for everything the user sends. The graph's first node classifies the text (chat_text) as meeting,
-    request or other. meeting and request: {thread_id, kind, card}, 201 for a new meeting, 200 with the earlier thread
-    and no model call when the same user sent the same meeting (paste_hash) before, 200 for a request. other: 200
+    request or other. 201 whenever a new thread was made; 200 with the earlier thread and no model call when the same
+    user sent the same meeting (paste_hash) before. meeting and request: {thread_id, kind, card}. other:
     {thread_id, kind: "other", reply, card: null}. Only meetings are deduplicated: a request or other message sent
     again gets a new thread. 413 when text and file content together exceed MAX_CHAT_CHARS. 502 with no thread when
     the model output is unusable."""
@@ -291,7 +291,7 @@ def post_chat(body: ChatBody, request: Request, claims: dict = Depends(current_c
             thread_id = str(uuid.uuid4())
             kind = propose_or_502(request, tm.chat, thread_id, claims["sub"], text)
             index.add(thread_id, claims["sub"], kind, content_hash)
-            code = 201 if kind == "meeting" else 200
+            code = 201
     card = tm.card(thread_id)
     audit.note(request, thread_id=thread_id, kind=card["kind"])
     if card["kind"] == "other":

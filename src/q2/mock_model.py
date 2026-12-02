@@ -15,7 +15,9 @@ class UnknownMeetingError(ModelOutputError):
 
 class MockModel:
     """Stands in for the Gateway model. Answers each meeting with its fixture output and makes no network call.
-    A request sentence listed under "requests" in the outputs gets those items; any other is read by REQUEST_PATTERN."""
+    A request sentence listed under "requests" in the outputs gets those items; any other is read by REQUEST_PATTERN.
+    The caller's issue list passed to extract and parse_request is ignored: a fixture's issue_id stands for the
+    model's pick from it."""
 
     alias = "mock"
 
@@ -41,7 +43,7 @@ class MockModel:
             return "request"
         return "other"
 
-    def extract(self, text):
+    def extract(self, text, issues):
         self.calls += 1
         audit.add_model_usage(1, 0)
         name = self.meetings.get(text.strip())
@@ -49,7 +51,7 @@ class MockModel:
             raise UnknownMeetingError(f"這段會議紀錄沒有對應的 fixture（前 20 字：{text.strip()[:20]}）")
         return copy.deepcopy(self.outputs[name]["items"])
 
-    def parse_request(self, text):
+    def parse_request(self, text, issues):
         self.calls += 1
         audit.add_model_usage(1, 0)
         scripted = self.outputs["requests"].get(text.strip())

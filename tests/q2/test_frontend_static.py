@@ -120,6 +120,14 @@ def test_draft_key_texts_are_present(source):
     assert [t for t in KEY_TEXTS if t not in source] == []
 
 
+def test_similarity_is_shown_only_for_a_similar_match_not_for_a_picked_issue(page):
+    script = "".join(page.scripts)
+
+    assert 'if (issue.method === "similar") line.append("（相似度 "' in script
+    assert 'if (issue.method === "contains") line.append("（包含）")' in script
+    assert script.count("相似度") == 1
+
+
 def test_my_issues_shows_names_never_subs(page):
     script = "".join(page.scripts)
 

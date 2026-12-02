@@ -32,11 +32,11 @@ class BrokenModel:
         self.calls = 0
         self.tokens = 0
 
-    def extract(self, text):
+    def extract(self, text, issues):
         self.calls += 1
         raise ModelOutputError("no items list")
 
-    def parse_request(self, text):
+    def parse_request(self, text, issues):
         self.calls += 1
         raise ModelOutputError("no items list")
 
@@ -58,9 +58,9 @@ GATEWAY_REQUEST = httpx.Request("POST", "http://gateway.test/v1/chat/completions
 class SlowModel(MockModel):
     """MockModel whose extract takes long enough for two requests to overlap inside it."""
 
-    def extract(self, text):
+    def extract(self, text, issues):
         time.sleep(0.2)
-        return super().extract(text)
+        return super().extract(text, issues)
 
 
 def paste(client, tokens, sub, name):

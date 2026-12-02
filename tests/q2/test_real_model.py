@@ -43,3 +43,17 @@ def test_m1_weekly_maps_names_and_issue_descriptions_on_the_server(task_manager)
     assert [(item.fields.title, item.fields.assignee) for item in creates] == [("結帳頁加上發票載具欄位", "u1002")]
     assert [b for b in proposal.blocked if "所有人的工單" in b.source]
     assert not [item for item in proposal.items if "所有人的工單" in item.source]
+
+
+def test_a1_real_coupon_wording_updates_issue_1(task_manager):
+    proposal = task_manager.propose("a1", "u1001", "meeting", meeting("m7-real-wording"))
+    print(json.dumps(proposal.model_dump(), ensure_ascii=False, indent=2))
+
+    assert [(i.action, i.issue_id, i.fields.status) for i in proposal.items] == [("update", "ISSUE-1", "done")]
+
+
+def test_a2_real_cart_request_withdraws_issue_2(task_manager):
+    proposal = task_manager.propose("a2", "u1001", "request", "購物車頁那張先撤掉")
+    print(json.dumps(proposal.model_dump(), ensure_ascii=False, indent=2))
+
+    assert [(i.action, i.issue_id, i.fields.status) for i in proposal.items] == [("update", "ISSUE-2", "withdrawn")]

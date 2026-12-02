@@ -8,7 +8,7 @@ from pydantic import ValidationError
 
 from q2.domain import (ALL_ISSUES, NO_MATCH, OTHER_REPLY, OUT_OF_SCOPE, REPORTER_NOTE, UNKNOWN_PERSON, Blocked,
                        CardItem, Fields, Proposal, ProposedItem, Submission, SubmitResult)
-from q2.resolve import match_issue, resolve_person
+from q2.resolve import Match, match_issue, resolve_person
 from q2.store import digest
 from q2.submit import CLAIMED, all_blocked, apply_submission
 from q2.tools import IssueTools
@@ -55,7 +55,9 @@ def resolve_item(item, kind, issues, scope_ids, users):
     ("candidate", item dict with issue_id, issue_ref, match_method, match_ratio, assignee (a sub, or None when no
     name was said or several people match), assignee_said, assignee_candidates and note).
 
-    In order: all_issues is blocked ALL_ISSUES; a flow B create is blocked FLOW_B_CREATE. The issue is looked up
+    In order: all_issues is blocked ALL_ISSUES; a flow B create without a picked issue is blocked FLOW_B_CREATE. An
+    issue_id the model picked from the caller's list is used when it is in scope (method "picked", and the item is an
+    update of it), and blocked OUT_OF_SCOPE naming no issue when it is not. Without one, the issue is looked up
     with match_issue over every issue, by issue_ref, or in flow A by title when there is no issue_ref (an update's
     title then doubles as its new title, a create's title per D4 turns it into an update). A found issue outside the
     caller's scope is blocked OUT_OF_SCOPE naming no issue unless the caller typed its id; an update with nothing
@@ -65,12 +67,18 @@ def resolve_item(item, kind, issues, scope_ids, users):
     the caller is always the reporter, and an update cannot change its reporter."""
     if item["all_issues"]:
         return "blocked", blocked_line(None, item, ALL_ISSUES)
-    if item["action"] == "create" and kind == "request":
+    picked = item["issue_id"]
+    if picked is not None and picked not in scope_ids:
+        return "blocked", blocked_line(None, item, OUT_OF_SCOPE)
+    if item["action"] == "create" and kind == "request" and picked is None:
         return "blocked", blocked_line(None, item, FLOW_B_CREATE)
-    ref = item["issue_ref"] if item["action"] == "update" else None
-    if ref is None and kind == "meeting":
-        ref = item["title"]
-    found = None if ref is None else match_issue(ref, issues, scope_ids)
+    ref = item["issue_ref"] if item["action"] == "update" or picked is not None else None
+    if picked is not None:
+        found = Match(next(i for i in issues if i["issue_id"] == picked), "picked", None)
+    else:
+        if ref is None and kind == "meeting":
+            ref = item["title"]
+        found = None if ref is None else match_issue(ref, issues, scope_ids)
     if item["action"] == "update" and found is None:
         if ref is None:
             needed = "issue_ref 或 title" if kind == "meeting" else "issue_ref"
@@ -157,12 +165,15 @@ class TaskManager:
         return {"status": "answered", "reply": OTHER_REPLY}
 
     def parse(self, state):
-        """Call the model once (extract for "meeting", parse_request for "request") and validate each item as a
-        ProposedItem. Returns {"candidates": [valid item dicts], "blocked": [Blocked dicts, reason starts 不合 schema]}."""
+        """Call the model once (extract for "meeting", parse_request for "request") with the caller's own issues as
+        [{issue_id, title}], so it can name the one meant; no other issue's title reaches the model. Validate each
+        item as a ProposedItem. Returns {"candidates": [valid item dicts], "blocked": [Blocked dicts, reason starts
+        不合 schema]}."""
+        mine = [{"issue_id": i["issue_id"], "title": i["title"]} for i in self.store.in_scope(state["sub"])]
         if state["kind"] == "meeting":
-            raw_items = self.model.extract(state["text"])
+            raw_items = self.model.extract(state["text"], mine)
         else:
-            raw_items = self.model.parse_request(state["text"])
+            raw_items = self.model.parse_request(state["text"], mine)
         candidates, blocked = [], []
         for raw in raw_items:
             if not isinstance(raw, dict):

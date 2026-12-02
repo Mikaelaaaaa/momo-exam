@@ -61,10 +61,10 @@ def test_chat_dedups_against_a_meeting_pasted_through_meetings(client, tokens, m
     assert model.calls == calls
 
 
-def test_p5_withdraw_sentence_is_a_request_card(client, tokens):
+def test_p5_withdraw_sentence_is_a_201_request_card(client, tokens):
     r = chat(client, tokens.headers("u1001"), "把 ISSUE-2 撤回")
 
-    assert r.status_code == 200, r.text
+    assert r.status_code == 201, r.text
     body = r.json()
     assert body["kind"] == "request"
     assert body["card"]["template"]["name"] == "issue-update"
@@ -78,7 +78,7 @@ def test_same_request_sentence_twice_opens_two_open_request_threads_each_with_it
     first = chat(client, headers, WITHDRAW_SENTENCE)
     second = chat(client, headers, WITHDRAW_SENTENCE)
 
-    assert (first.status_code, second.status_code) == (200, 200), (first.text, second.text)
+    assert (first.status_code, second.status_code) == (201, 201), (first.text, second.text)
     assert first.json()["thread_id"] != second.json()["thread_id"]
     assert [r.json()["kind"] for r in (first, second)] == ["request", "request"]
     assert [r.json()["card"]["status"] for r in (first, second)] == ["open", "open"]
@@ -130,7 +130,7 @@ def test_text_and_file_together_at_the_limit_are_served(client, tokens):
     half = MAX_CHAT_CHARS // 2
     r = chat(client, tokens.headers("u1001"), "字" * half, {"name": "a.txt", "content": "字" * half})
 
-    assert r.status_code == 200, r.text
+    assert r.status_code == 201, r.text
 
 
 def test_max_chat_chars_is_20000():
@@ -157,7 +157,7 @@ def test_small_talk_gets_the_fixed_reply_and_no_card_and_is_listed_in_the_conver
 
     r = chat(client, headers, "今天天氣很好")
 
-    assert r.status_code == 200, r.text
+    assert r.status_code == 201, r.text
     assert r.json() == {"thread_id": r.json()["thread_id"], "kind": "other", "reply": OTHER_REPLY, "card": None}
     assert model.calls == 1
     listed = client.get("/conversation", headers=headers).json()
@@ -188,7 +188,7 @@ def test_text_with_a_file_is_sent_as_text_blank_line_then_content(client, tokens
 
     r = chat(client, headers, "把 ISSUE-2 撤回", {"name": "notes.txt", "content": "附件內容"})
 
-    assert r.status_code == 200, r.text
+    assert r.status_code == 201, r.text
     assert r.json()["kind"] == "request"
     [entry] = client.get("/conversation", headers=headers).json()
     assert entry["text"] == "把 ISSUE-2 撤回\n\n附件內容"
@@ -242,7 +242,7 @@ def test_cookie_chat_with_origin_is_served(client):
 
     r = chat(client, ORIGIN, "今天天氣很好")
 
-    assert r.status_code == 200, r.text
+    assert r.status_code == 201, r.text
     assert r.json()["kind"] == "other"
 
 

@@ -382,8 +382,10 @@ function issueLine(issue, row, name, title){
   for (const c of issue.choices) pick.append(el("option",{value:c.value},c.label));
   pick.value = issue.id;
   pick.addEventListener("change", () => repoint(pick, row, name, title));
-  const how = issue.method === "contains" ? "包含" : "相似度 " + Number(issue.ratio).toFixed(2);
-  return el("div",{class:"diff"}, "對應工單：「" + issue.ref + "」→ ", pick, "（" + how + "）");
+  const line = el("div",{class:"diff"}, "對應工單：「" + issue.ref + "」→ ", pick);
+  if (issue.method === "contains") line.append("（包含）");
+  if (issue.method === "similar") line.append("（相似度 " + Number(issue.ratio).toFixed(2) + "）");
+  return line;
 }
 
 /* 換對應的工單：標題欄換成那張的標題，免得把原本那張的標題寫到新的那張；修改前對照只屬於原本那張，換掉就藏起來 */

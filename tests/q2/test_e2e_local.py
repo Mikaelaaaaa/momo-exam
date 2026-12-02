@@ -592,7 +592,7 @@ def test_f5_1_chat_small_talk_gets_a_reply_and_shows_in_the_conversation(server)
 
     r = httpx.post(f"{server}/chat", json={"text": "你好，今天要做什麼？", "file": None}, headers=me, timeout=30)
 
-    assert r.status_code == 200, r.text
+    assert r.status_code == 201, r.text
     assert r.json()["kind"] == "other"
     assert r.json()["card"] is None
     assert r.json()["reply"] == OTHER_REPLY
@@ -630,7 +630,7 @@ def test_e1_meeting_upload_opens_an_issue_for_meiling_that_she_sees_and_updates_
     assert (issue["title"], issue["assignee"], issue["reporter"], issue["status"]) == (
         INVOICE_TITLE, "u1002", "u1001", "todo")
     asked = chat(server, meiling, INVOICE_REQUEST)
-    assert asked.status_code == 200, asked.text
+    assert asked.status_code == 201, asked.text
     assert asked.json()["kind"] == "request"
     request = asked.json()["card"]
     assert [(i["action"], i["issue"]["id"], i["status"]["value"]) for i in request["items"]] == [
@@ -685,12 +685,42 @@ def test_e3_the_same_request_said_twice_opens_two_cards(server):
 
     responses = [chat(server, me, CART_WITHDRAW), chat(server, me, CART_WITHDRAW)]
 
-    assert [r.status_code for r in responses] == [200, 200], [r.text for r in responses]
+    assert [r.status_code for r in responses] == [201, 201], [r.text for r in responses]
     assert [r.json()["kind"] for r in responses] == ["request", "request"]
     assert len({r.json()["thread_id"] for r in responses}) == 2
     for r in responses:
         assert [(i["issue"]["id"], i["status"]["value"]) for i in r.json()["card"]["items"]] == [
             ("ISSUE-2", "withdrawn")]
+
+
+def test_a1_real_wording_of_the_coupon_issue_is_marked_done_on_issue_1(fresh_server):
+    me = login(fresh_server, "u1001")
+
+    r = upload(fresh_server, me, "m7-real-wording", "1203站會.md")
+
+    assert r.status_code == 201, r.text
+    card = r.json()["card"]
+    assert [(i["action"], i["issue"]["id"], i["issue"]["title"], i["issue"]["method"], i["status"]["value"])
+            for i in card["items"]] == [("update", "ISSUE-1", "結帳頁 bug：優惠券折抵後金額錯誤", "picked", "done")]
+    assert card["blocked"] == []
+    result = submit(fresh_server, me, r.json()["thread_id"], card_lines(card))
+    assert [x["outcome"] for x in result["results"]] == ["written"]
+    assert my_issues(fresh_server, me)["ISSUE-1"]["status"] == "done"
+
+
+def test_a2_real_wording_of_the_cart_request_withdraws_issue_2(fresh_server):
+    me = login(fresh_server, "u1001")
+
+    r = chat(fresh_server, me, "購物車頁那張先撤掉")
+
+    assert r.status_code == 201, r.text
+    assert r.json()["kind"] == "request"
+    card = r.json()["card"]
+    assert [(i["issue"]["id"], i["issue"]["method"], i["status"]["value"]) for i in card["items"]] == [
+        ("ISSUE-2", "picked", "withdrawn")]
+    result = submit(fresh_server, me, r.json()["thread_id"], card_lines(card))
+    assert [x["outcome"] for x in result["results"]] == ["written"]
+    assert my_issues(fresh_server, me)["ISSUE-2"]["status"] == "withdrawn"
 
 
 @pytest.mark.parametrize("text_chars, file_chars", [(MAX_CHAT_CHARS + 1, None), (0, MAX_CHAT_CHARS + 1),
@@ -714,7 +744,7 @@ def test_e0_chat_over_the_size_limit_is_413_and_makes_no_thread(service, text_ch
 def test_e0_chat_at_the_size_limit_is_accepted(server):
     r = chat(server, login(server, "u1005"), "好" * MAX_CHAT_CHARS)
 
-    assert r.status_code == 200, r.text
+    assert r.status_code == 201, r.text
     assert r.json()["kind"] == "other"
 
 
