@@ -15,10 +15,14 @@ import httpx
 import jwt
 import pytest
 
+from q2.auth import issue_token
+from q2.passwords import hash_password
 from q2_paths import FIXTURES, meeting
 
 SRC = Path(__file__).resolve().parents[2] / "src"
 USERS = ("u1001", "u1002", "u1003", "u1004", "u1005")
+ROSTER = {u["sub"]: u for u in json.loads((SRC / "q2" / "seed" / "users.json").read_text(encoding="utf-8"))}
+BAD_LOGIN = {"detail": "帳號或密碼錯誤"}
 STARTUP_SECONDS = 30
 M5_TEXT = "王小明：搜尋結果排序改版那張改成已完成。"
 NO_FIXTURE_TEXT = "這段會議紀錄沒有對應的 fixture"
@@ -44,12 +48,20 @@ def wait_until_alive(proc, base, log_path):
     raise TimeoutError(f"/healthz did not answer in {STARTUP_SECONDS}s:\n{log_path.read_text(encoding='utf-8')}")
 
 
+def password(sub):
+    return f"pw-{sub}"
+
+
 def run_server(root):
-    """Yield {base, secret, log} of a uvicorn process whose stdout and stderr (so the audit lines) go to `log`."""
+    """Yield {base, secret, log} of a uvicorn process whose stdout and stderr (so the audit lines) go to `log`.
+    Every seed user logs in with password(sub), hashed into a passwords.json under `root`."""
     port = free_port()
     secret = secrets.token_urlsafe(32)
+    passwords_file = root / "passwords.json"
+    passwords_file.write_text(json.dumps({sub: hash_password(password(sub)) for sub in USERS}), encoding="utf-8")
     env = {**os.environ, "MODEL": "mock", "MOCK_FIXTURES": str(FIXTURES), "DATA_DIR": str(root / "data"),
-           "JWT_SECRET": secret, "GATEWAY_API_KEY": "dummy", "DEV_LOGIN": "1"}
+           "JWT_SECRET": secret, "GATEWAY_API_KEY": "dummy", "PASSWORDS_FILE": str(passwords_file),
+           "COOKIE_SECURE": "0"}
     log_path = root / "uvicorn.log"
     with log_path.open("w", encoding="utf-8") as log:
         proc = subprocess.Popen(
@@ -82,10 +94,20 @@ def fresh_server(tmp_path):
         yield running["base"]
 
 
+def post_login(base, username, secret_word, headers=None):
+    return httpx.post(f"{base}/login", json={"username": username, "password": secret_word}, headers=headers)
+
+
 def login(base, sub):
-    r = httpx.post(f"{base}/dev/login", json={"sub": sub})
-    r.raise_for_status()
-    return {"Authorization": f"Bearer {r.json()['token']}"}
+    """Log in with the password, as the browser does: the session cookie plus a matching Origin for writes."""
+    r = post_login(base, sub, password(sub), headers={"Origin": base})
+    assert r.status_code == 200, r.text
+    return {"Cookie": f"q2_session={r.cookies['q2_session']}", "Origin": base}
+
+
+def bearer(secret, sub):
+    """Headers of a caller that brings its own JWT, as the Gateway does; no cookie, no Origin."""
+    return {"Authorization": f"Bearer {issue_token(ROSTER[sub], secret, int(time.time()))}"}
 
 
 def my_issues(base, headers):
@@ -330,7 +352,8 @@ def test_r3_1_name_as_assignee_is_blocked_and_the_rest_is_proposed(server):
 
 def test_r1_8_concurrent_requests_each_log_their_own_model_call(service):
     server = service["base"]
-    calls = [("把 ISSUE-5 改成進行中", login(server, "u1003")), ("把 ISSUE-7 改成進行中", login(server, "u1005"))]
+    calls = [("把 ISSUE-5 改成進行中", bearer(service["secret"], "u1003")),
+             ("把 ISSUE-7 改成進行中", bearer(service["secret"], "u1005"))]
 
     responses = post_together(f"{server}/requests", calls)
 
@@ -402,3 +425,101 @@ def test_r2_5_paste_differing_only_in_whitespace_returns_the_same_card_without_a
     assert r.json()["thread_id"] == first.json()["thread_id"]
     digest = hashlib.sha256(again.encode("utf-8")).hexdigest()
     assert [e["model_calls"] for e in wait_for_audit(service["log"], 0, "meeting_sha256", digest)] == [0]
+
+
+def test_f_login_sets_an_httponly_strict_session_cookie(server):
+    r = post_login(server, "u1001", password("u1001"), headers={"Origin": server})
+
+    assert r.status_code == 200, r.text
+    assert r.json() == {"name": "王小明"}
+    cookie = r.headers["set-cookie"].lower()
+    assert cookie.startswith("q2_session=")
+    for attribute in ("httponly", "samesite=strict", "path=/", "max-age=3600"):
+        assert attribute in cookie, cookie
+    assert "secure" not in cookie, cookie
+
+
+def test_f_wrong_password_and_unknown_user_get_the_same_401(server):
+    wrong = post_login(server, "u1001", "not-the-password")
+    unknown = post_login(server, "u9999", password("u9999"))
+
+    assert (wrong.status_code, unknown.status_code) == (401, 401)
+    assert wrong.json() == unknown.json() == BAD_LOGIN
+    assert wrong.content == unknown.content
+    assert "set-cookie" not in wrong.headers
+
+
+def test_f_five_failures_lock_the_account_even_for_the_right_password(fresh_server):
+    for _ in range(5):
+        r = post_login(fresh_server, "u1002", "not-the-password")
+        assert r.status_code == 401, r.text
+
+    r = post_login(fresh_server, "u1002", password("u1002"))
+
+    assert r.status_code == 429, r.text
+    assert r.json() == {"detail": "嘗試次數過多，請 5 分鐘後再試"}
+    assert "set-cookie" not in r.headers
+
+
+@pytest.mark.parametrize("origin", [None, "http://evil.example"])
+def test_f_cookie_write_without_a_matching_origin_is_403_and_makes_no_card(server, origin):
+    me = login(server, "u1003")
+    cards_before = my_cards(server, me)
+    headers = {"Cookie": me["Cookie"]} if origin is None else {**me, "Origin": origin}
+
+    r = httpx.post(f"{server}/meetings", json={"text": meeting("m1-weekly")}, headers=headers, timeout=30)
+
+    assert r.status_code == 403, r.text
+    assert r.json() == {"detail": "來源不符"}
+    assert my_cards(server, me) == cards_before
+
+
+def test_f_cookie_write_with_a_matching_origin_is_201(server):
+    me = login(server, "u1003")
+
+    r = httpx.post(f"{server}/meetings", json={"text": meeting("m1-weekly")}, headers=me, timeout=30)
+
+    assert r.status_code == 201, r.text
+
+
+def test_f_bearer_write_needs_no_origin(service):
+    r = httpx.post(f"{service['base']}/meetings", json={"text": meeting("m1-weekly")},
+                   headers=bearer(service["secret"], "u1005"), timeout=30)
+
+    assert r.status_code == 201, r.text
+
+
+def test_f_logout_clears_the_cookie_and_the_next_call_is_401(server):
+    with httpx.Client(base_url=server, headers={"Origin": server}) as browser:
+        assert browser.post("/login", json={"username": "u1004", "password": password("u1004")}).status_code == 200
+        assert browser.get("/me").json() == {"name": "林雅婷"}
+
+        out = browser.post("/logout")
+
+        assert out.status_code == 204, out.text
+        assert "q2_session" not in browser.cookies
+        assert browser.get("/me").status_code == 401
+
+
+def test_f_conversation_lists_my_threads_oldest_first_and_nobody_elses(server):
+    me = login(server, "u1004")
+    pasted = meeting("m4-no-items")
+    first = httpx.post(f"{server}/meetings", json={"text": pasted}, headers=me, timeout=30)
+    assert first.status_code == 201, first.text
+    asked = "把 ISSUE-10 改成進行中"
+    second = request_card(server, me, asked)
+
+    r = httpx.get(f"{server}/conversation", headers=me)
+
+    assert r.status_code == 200, r.text
+    mine = [(t["thread_id"], t["kind"], t["text"]) for t in r.json()]
+    assert mine[-2:] == [(first.json()["thread_id"], "meeting", pasted), (second["thread_id"], "request", asked)]
+    others = httpx.get(f"{server}/conversation", headers=login(server, "u1005"))
+    assert others.status_code == 200, others.text
+    assert {t["thread_id"] for t in others.json()}.isdisjoint({first.json()["thread_id"], second["thread_id"]})
+
+
+def test_f_dev_login_is_gone(server):
+    r = httpx.post(f"{server}/dev/login", json={"sub": "u1001"})
+
+    assert r.status_code == 404, r.text
