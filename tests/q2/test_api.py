@@ -1,17 +1,23 @@
 import dataclasses
+import json
 import logging
 import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
+import httpx
 import jwt
+import openai
 import pytest
 from fastapi.testclient import TestClient
 
 from q2 import audit
 from q2.api import app_from_env, create_app
+from q2.audit import LOGGER_NAME
 from q2.domain import ModelOutputError
+from q2.gateway_model import GatewayModel
 from q2.mock_model import MockModel
 
 from q2_paths import FIXTURES, meeting
@@ -33,6 +39,20 @@ class BrokenModel:
     def parse_request(self, text):
         self.calls += 1
         raise ModelOutputError("no items list")
+
+
+class RaisingGatewayClient:
+    """OpenAI-compatible client double whose every completion call raises the given error."""
+
+    def __init__(self, error):
+        self.error = error
+        self.chat = SimpleNamespace(completions=self)
+
+    def create(self, **kwargs):
+        raise self.error
+
+
+GATEWAY_REQUEST = httpx.Request("POST", "http://gateway.test/v1/chat/completions")
 
 
 class SlowModel(MockModel):
@@ -70,6 +90,29 @@ def test_unusable_model_output_is_502_and_opens_no_card(broken_client, tokens, p
     assert r.status_code == 502
     assert r.json() == {"detail": "模型輸出無法使用：ModelOutputError"}
     assert broken_client.get("/cards", headers=tokens.headers("u1001")).json() == []
+
+
+@pytest.mark.parametrize("error", [
+    openai.APIError("gateway broke", GATEWAY_REQUEST, body=None),
+    openai.APITimeoutError(request=GATEWAY_REQUEST),
+    openai.APIConnectionError(request=GATEWAY_REQUEST),
+    openai.APIStatusError("gateway 503", response=httpx.Response(503, request=GATEWAY_REQUEST), body=None),
+])
+@pytest.mark.parametrize("path,text", [("/meetings", "任何會議紀錄"), ("/requests", "把 ISSUE-2 撤回")])
+def test_gateway_error_is_502_noted_in_audit_and_opens_no_card(settings, tokens, caplog, error, path, text):
+    caplog.set_level(logging.INFO, logger=LOGGER_NAME)
+    model = GatewayModel(RaisingGatewayClient(error), "gpt-test", settings.users)
+    with TestClient(create_app(dataclasses.replace(settings, model=model))) as c:
+        r = c.post(path, json={"text": text}, headers=tokens.headers("u1001"))
+        cards = c.get("/cards", headers=tokens.headers("u1001")).json()
+
+    [entry] = [e for e in (json.loads(rec.getMessage()) for rec in caplog.records if rec.name == LOGGER_NAME)
+               if e["path"] == path]
+    assert r.status_code == 502
+    assert r.json() == {"detail": f"模型服務無法使用：{type(error).__name__}"}
+    assert entry["status"] == 502
+    assert entry["error_type"] == type(error).__name__
+    assert cards == []
 
 
 def test_meeting_without_mock_fixture_is_502_naming_the_error(client, tokens):
@@ -129,6 +172,26 @@ def test_first_paste_is_201_and_repeat_is_200_with_same_thread_and_no_model_call
     assert again.status_code == 200
     assert again.json()["thread_id"] == first.json()["thread_id"]
     assert again.json()["proposal"] == first.json()["proposal"]
+    assert model.calls == calls
+
+
+@pytest.mark.parametrize("variant", [
+    lambda t: t + "\n",
+    lambda t: t.replace("\n", "\r\n"),
+    lambda t: t.replace("\n", "  \n"),
+    lambda t: "\n " + t.rstrip("\n") + "\t",
+], ids=["trailing-newline", "crlf", "trailing-spaces", "surrounding-whitespace"])
+def test_repaste_differing_only_in_whitespace_is_200_with_same_thread_and_no_model_call(client, tokens, model,
+                                                                                        variant):
+    text = meeting("m1-weekly")
+    first = paste(client, tokens, "u1001", "m1-weekly")
+    assert first.status_code == 201
+    calls = model.calls
+
+    again = client.post("/meetings", json={"text": variant(text)}, headers=tokens.headers("u1001"))
+
+    assert again.status_code == 200
+    assert again.json()["thread_id"] == first.json()["thread_id"]
     assert model.calls == calls
 
 
@@ -306,7 +369,20 @@ def test_app_from_env_builds_a_mock_app(monkeypatch, tmp_path, bare_audit_logger
     assert "u1001" in app.state.settings.users
 
 
-@pytest.mark.parametrize("missing", ["JWT_SECRET", "GATEWAY_API_KEY", "DATA_DIR", "MODEL", "MOCK_FIXTURES"])
+def test_app_from_env_gateway_client_times_out_after_30_seconds(monkeypatch, tmp_path, bare_audit_logger):
+    for k, v in ENV.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("MODEL", "gateway")
+    monkeypatch.setenv("GATEWAY_BASE_URL", "http://gateway.test/v1")
+    monkeypatch.setenv("MODEL_NAME", "gpt-test")
+
+    client = app_from_env().state.model.client
+
+    assert (client.timeout, client.max_retries) == (30, 2)
+
+
+@pytest.mark.parametrize("missing",["JWT_SECRET", "GATEWAY_API_KEY", "DATA_DIR", "MODEL", "MOCK_FIXTURES"])
 def test_app_from_env_names_a_missing_variable(monkeypatch, tmp_path, missing):
     for k, v in ENV.items():
         monkeypatch.setenv(k, v)

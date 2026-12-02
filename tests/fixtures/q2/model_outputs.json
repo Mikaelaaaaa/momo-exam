@@ -119,5 +119,23 @@
         "source": "王小明：搜尋結果排序改版那張改成已完成。"
       }
     ]
+  },
+  "m6-names": {
+    "items": [
+      {
+        "action": "create",
+        "title": "商品頁加上分享按鈕",
+        "assignee": "李美玲",
+        "status": "todo",
+        "source": "王小明：新開一張單「商品頁加上分享按鈕」，給李美玲負責。"
+      },
+      {
+        "action": "create",
+        "title": "會員頁顯示點數餘額",
+        "assignee": "u1001",
+        "status": "todo",
+        "source": "王小明：新開一張單「會員頁顯示點數餘額」，我自己做。"
+      }
+    ]
   }
 }

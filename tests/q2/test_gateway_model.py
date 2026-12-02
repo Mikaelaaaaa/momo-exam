@@ -4,9 +4,12 @@ from types import SimpleNamespace
 import pytest
 
 from q2 import audit
-from q2.domain import ModelOutputError, ProposedItem
+from q2.domain import ModelOutputError, ProposedItem, load_users
 from q2.gateway_model import GatewayModel
 
+from q2_paths import SEED
+
+USERS = load_users(SEED / "users.json")
 ITEMS = [
     {"action": "update", "issue_id": "ISSUE-2", "status": "in_progress", "source": "購物車頁開始修"},
     {"action": "create", "title": "訂單匯出 CSV", "assignee": "u1002", "status": "todo", "source": "請 u1002 做匯出"},
@@ -14,24 +17,28 @@ ITEMS = [
 
 
 class FakeGatewayClient:
-    """OpenAI-compatible client double: returns one scripted content string per call and records each request."""
+    """OpenAI-compatible client double: returns one scripted content string per call and records each request.
+    usage=None answers without a usage block, as the SDK allows."""
 
-    def __init__(self, *contents, total_tokens=100):
+    def __init__(self, *contents, total_tokens=100, finish_reason="stop", usage=True):
         self.contents = list(contents)
         self.total_tokens = total_tokens
+        self.finish_reason = finish_reason
+        self.usage = usage
         self.requests = []
         self.chat = SimpleNamespace(completions=self)
 
     def create(self, **kwargs):
         self.requests.append(kwargs)
         message = SimpleNamespace(content=self.contents.pop(0))
-        return SimpleNamespace(choices=[SimpleNamespace(message=message)],
-                               usage=SimpleNamespace(total_tokens=self.total_tokens))
+        usage = SimpleNamespace(total_tokens=self.total_tokens) if self.usage else None
+        return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason=self.finish_reason)],
+                               usage=usage)
 
 
 def test_extract_returns_items_and_counts_usage():
     client = FakeGatewayClient(json.dumps({"items": ITEMS}), total_tokens=321)
-    model = GatewayModel(client, "gpt-test")
+    model = GatewayModel(client, "gpt-test", USERS)
 
     assert model.extract("週會紀錄") == ITEMS
     assert model.calls == 1
@@ -43,7 +50,7 @@ def test_extract_returns_items_and_counts_usage():
 
 
 def test_extract_adds_its_call_and_tokens_to_the_current_request_usage():
-    model = GatewayModel(FakeGatewayClient(json.dumps({"items": ITEMS}), total_tokens=321), "gpt-test")
+    model = GatewayModel(FakeGatewayClient(json.dumps({"items": ITEMS}), total_tokens=321), "gpt-test", USERS)
     spent = {"calls": 0, "tokens": 0}
     token = audit.model_usage.set(spent)
     try:
@@ -56,7 +63,7 @@ def test_extract_adds_its_call_and_tokens_to_the_current_request_usage():
 
 def test_parse_request_returns_items_and_accumulates():
     client = FakeGatewayClient(json.dumps({"items": ITEMS}), json.dumps({"items": ITEMS[:1]}), total_tokens=50)
-    model = GatewayModel(client, "gpt-test")
+    model = GatewayModel(client, "gpt-test", USERS)
 
     model.extract("週會紀錄")
     assert model.parse_request("把 ISSUE-2 改成進行中") == ITEMS[:1]
@@ -66,7 +73,7 @@ def test_parse_request_returns_items_and_accumulates():
 
 def test_prompt_names_every_item_field_but_not_reporter():
     client = FakeGatewayClient(json.dumps({"items": []}), json.dumps({"items": []}))
-    model = GatewayModel(client, "gpt-test")
+    model = GatewayModel(client, "gpt-test", USERS)
 
     model.extract("紀錄")
     model.parse_request("要求")
@@ -79,24 +86,54 @@ def test_prompt_names_every_item_field_but_not_reporter():
         assert "items" in system["content"]
 
 
+def test_r3_1_prompt_lists_every_user_sub_and_name_and_asks_for_the_sub_as_assignee():
+    client = FakeGatewayClient(json.dumps({"items": []}), json.dumps({"items": []}))
+    model = GatewayModel(client, "gpt-test", USERS)
+
+    model.extract("紀錄")
+    model.parse_request("要求")
+    for request in client.requests:
+        system = request["messages"][0]["content"]
+        for sub, user in USERS.items():
+            assert sub in system
+            assert user["name"] in system
+        assert "assignee 只能填 sub" in system
+
+
 def test_empty_items_list_is_returned_as_is():
-    model = GatewayModel(FakeGatewayClient(json.dumps({"items": []})), "gpt-test")
+    model = GatewayModel(FakeGatewayClient(json.dumps({"items": []})), "gpt-test", USERS)
 
     assert model.extract("沒有待辦的紀錄") == []
 
 
 def test_invalid_json_raises_naming_the_alias():
     client = FakeGatewayClient("not json {")
-    model = GatewayModel(client, "gpt-test")
+    model = GatewayModel(client, "gpt-test", USERS)
 
     with pytest.raises(ModelOutputError, match="gpt-test"):
         model.extract("紀錄")
     assert model.calls == 1
 
 
+@pytest.mark.parametrize("finish_reason", ["content_filter", "length"])
+def test_missing_content_raises_naming_the_alias_and_finish_reason(finish_reason):
+    model = GatewayModel(FakeGatewayClient(None, finish_reason=finish_reason), "gpt-test", USERS)
+
+    with pytest.raises(ModelOutputError, match=f"gpt-test.*{finish_reason}"):
+        model.extract("紀錄")
+    assert model.calls == 1
+
+
+def test_response_without_usage_counts_no_tokens():
+    model = GatewayModel(FakeGatewayClient(json.dumps({"items": ITEMS}), usage=False), "gpt-test", USERS)
+
+    assert model.extract("週會紀錄") == ITEMS
+    assert (model.calls, model.tokens) == (1, 0)
+
+
 @pytest.mark.parametrize("content", [json.dumps([ITEMS[0]]), json.dumps({"todo": ITEMS}), json.dumps({"items": "x"})])
 def test_json_without_an_items_list_raises_naming_the_alias(content):
-    model = GatewayModel(FakeGatewayClient(content), "gpt-test")
+    model = GatewayModel(FakeGatewayClient(content), "gpt-test", USERS)
 
     with pytest.raises(ModelOutputError, match="gpt-test"):
         model.parse_request("要求")

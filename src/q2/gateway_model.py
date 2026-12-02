@@ -15,21 +15,30 @@ EXTRACT_PROMPT = "你從會議紀錄找出待辦事項，每件是新增一張�
 REQUEST_PROMPT = "使用者要修改一張他指定的工單，找出工單編號與要改的欄位，action 一律是 update。" + ITEM_FORMAT
 
 
+def roster_prompt(users):
+    """The user roster for the system prompt, so the model writes a sub, not a name, as assignee."""
+    roster = "、".join(f"{sub}（{user['name']}）" for sub, user in users.items())
+    return f"assignee 只能填 sub，不要填人名；使用者名冊（sub 與姓名）：{roster}。"
+
+
 class GatewayModel:
     """The real model behind the LLM Gateway, through an OpenAI-compatible client. Same interface as MockModel:
-    alias, calls, tokens, extract(text) and parse_request(text), each returning a list of item dicts."""
+    alias, calls, tokens, extract(text) and parse_request(text), each returning a list of item dicts.
+    users is the sub to user record map (domain.load_users) listed in both prompts."""
 
-    def __init__(self, client, model_name):
+    def __init__(self, client, model_name, users):
         self.client = client
         self.alias = model_name
         self.calls = 0
         self.tokens = 0
+        self.extract_prompt = EXTRACT_PROMPT + roster_prompt(users)
+        self.request_prompt = REQUEST_PROMPT + roster_prompt(users)
 
     def extract(self, text):
-        return self._items(EXTRACT_PROMPT, text)
+        return self._items(self.extract_prompt, text)
 
     def parse_request(self, text):
-        return self._items(REQUEST_PROMPT, text)
+        return self._items(self.request_prompt, text)
 
     def _items(self, system_prompt, text):
         """The raw items list. Each item is validated against ProposedItem by the graph, not here."""
@@ -40,9 +49,14 @@ class GatewayModel:
             messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": text}],
             response_format={"type": "json_object"},
         )
-        self.tokens += resp.usage.total_tokens
-        audit.add_model_usage(0, resp.usage.total_tokens)
-        content = resp.choices[0].message.content
+        # usage is Optional in the OpenAI SDK; a gateway that omits it spent tokens we cannot count.
+        tokens = 0 if resp.usage is None else resp.usage.total_tokens
+        self.tokens += tokens
+        audit.add_model_usage(0, tokens)
+        choice = resp.choices[0]
+        content = choice.message.content
+        if content is None:
+            raise ModelOutputError(f"model {self.alias} returned no content, finish_reason={choice.finish_reason!r}")
         try:
             data = json.loads(content)
         except json.JSONDecodeError as e:

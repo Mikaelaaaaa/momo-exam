@@ -113,16 +113,18 @@ def app_from_env():
     DATA_DIR, DEV_LOGIN ("1" enables it) and MODEL ("gateway", or "mock" with MOCK_FIXTURES pointing at the fixtures).
     Audit lines go to stderr unless the q2.audit logger already has a handler."""
     kind = os.environ["MODEL"]
+    users = load_users(SEED / "users.json")
     if kind == "mock":
         model = MockModel.from_fixtures(Path(os.environ["MOCK_FIXTURES"]))
     elif kind == "gateway":
-        client = openai.OpenAI(base_url=os.environ["GATEWAY_BASE_URL"], api_key=os.environ["GATEWAY_API_KEY"])
-        model = GatewayModel(client, os.environ["MODEL_NAME"])
+        client = openai.OpenAI(base_url=os.environ["GATEWAY_BASE_URL"], api_key=os.environ["GATEWAY_API_KEY"],
+                               timeout=30, max_retries=2)
+        model = GatewayModel(client, os.environ["MODEL_NAME"], users)
     else:
         raise ValueError(f"MODEL must be 'gateway' or 'mock', got {kind!r}")
     settings = Settings(jwt_secret=os.environ["JWT_SECRET"], gateway_key=os.environ["GATEWAY_API_KEY"],
                         data_dir=Path(os.environ["DATA_DIR"]), dev_login=os.environ.get("DEV_LOGIN") == "1",
-                        model=model, users=load_users(SEED / "users.json"))
+                        model=model, users=users)
     if not audit.logger.handlers:
         audit.logger.addHandler(logging.StreamHandler(sys.stderr))
         audit.logger.setLevel(logging.INFO)
@@ -160,22 +162,33 @@ def paste_lock(sub, content_hash):
         return paste_locks.setdefault((sub, content_hash), threading.Lock())
 
 
+def paste_hash(text):
+    """sha256 of the paste with line endings as \\n, each line's trailing whitespace and the outer whitespace removed,
+    so a repaste that differs only in whitespace finds the first card."""
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return hashlib.sha256("\n".join(line.rstrip() for line in lines).strip().encode("utf-8")).hexdigest()
+
+
 def propose_or_502(request, thread_id, sub, kind, text):
-    """TaskManager.propose, with a model answer nothing can be read from turned into 502 and noted for the audit."""
+    """TaskManager.propose, with a model answer nothing can be read from, or a failed gateway call (error status,
+    timeout, connection), turned into 502 and noted for the audit."""
     try:
         return request.app.state.tm.propose(thread_id, sub, kind, text)
     except ModelOutputError as e:
         audit.note(request, error_type=type(e).__name__)
         raise HTTPException(502, f"模型輸出無法使用：{type(e).__name__}") from e
+    except openai.APIError as e:
+        audit.note(request, error_type=type(e).__name__)
+        raise HTTPException(502, f"模型服務無法使用：{type(e).__name__}") from e
 
 
 @router.post("/meetings")
 def post_meeting(body: TextBody, request: Request, claims: dict = Depends(current_claims)):
     """Flow A. 201 {thread_id, proposal} for new content; 200 with the earlier thread_id and no model call when the
-    same user pasted the same content (sha256 of the text) before, also while the first paste is still running.
-    502 with no card when the model output is unusable."""
+    same user pasted the same content (paste_hash) before, also while the first paste is still running.
+    502 with no card when the model output is unusable or the gateway call fails."""
     audit.note(request, meeting_text=body.text)
-    content_hash = hashlib.sha256(body.text.encode("utf-8")).hexdigest()
+    content_hash = paste_hash(body.text)
     index, tm = request.app.state.index, request.app.state.tm
     with paste_lock(claims["sub"], content_hash):
         thread_id = index.find(claims["sub"], content_hash)
