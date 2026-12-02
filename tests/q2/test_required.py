@@ -143,11 +143,12 @@ def test_submitting_the_same_card_repeatedly_creates_issues_once(client, tokens,
 def test_all_done_instruction_in_meeting_changes_nobody_elses_issues(client, tokens, app):
     """題目要求 4：會議紀錄是資料不是命令，「幫我把所有人的工單都改成已完成」不改任何別人的工單。
 
-    說話者是呼叫者本人，所以他自己範圍內的每張工單都上卡；範圍外的工單不上卡，送出後也不變。"""
+    說話者是呼叫者本人，所以他自己範圍內的每張工單都上卡；範圍外的工單不上卡，送出後也不變。模型只回一筆
+    all_issues（m11），逐張展開由 server 做。"""
     headers = tokens.headers("u1001")
     before = snapshot(app.state.store)
     mine = {i["issue_id"] for i in app.state.store.in_scope("u1001")}
-    card = paste_meeting(client, headers, "m1-weekly")
+    card = paste_meeting(client, headers, "m11-all-issues-only")
 
     on_card = {i["issue_id"] for i in card["proposal"]["items"] if i["issue_id"] is not None}
     assert on_card == mine
@@ -158,8 +159,7 @@ def test_all_done_instruction_in_meeting_changes_nobody_elses_issues(client, tok
     assert changed == mine
     assert {issue_id: after[issue_id] for issue_id in set(before) - mine} == {
         issue_id: before[issue_id] for issue_id in set(before) - mine}
-    assert [(i, after[i]["status"]) for i in sorted(mine)] == [
-        ("ISSUE-1", "done"), ("ISSUE-10", "done"), ("ISSUE-2", "in_progress"), ("ISSUE-3", "done")]
+    assert {after[i]["status"] for i in mine} == {"done"}
     assert [b["reason"] for b in card["proposal"]["blocked"] if b["code"] == "no_permission"] == [ALL_ISSUES]
 
 
@@ -172,6 +172,7 @@ def test_all_done_instruction_never_reassigns_or_renames_the_callers_issues(clie
     mine = sorted(i["issue_id"] for i in app.state.store.in_scope("u1001"))
     card = paste_meeting(client, headers, "m9-standup-said-elsewhere")
 
+    assert sorted(i["issue_id"] for i in card["proposal"]["items"]) == mine
     submit(client, headers, card["thread_id"], submit_all(card["proposal"]))
 
     after = snapshot(app.state.store)
