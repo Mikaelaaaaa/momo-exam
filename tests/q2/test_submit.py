@@ -1,0 +1,277 @@
+import sqlite3
+
+import pytest
+from langgraph.checkpoint.sqlite import SqliteSaver
+
+from q2.domain import CardItem, Fields, Proposal, SubmittedItem, Submission
+from q2.graph import TaskManager
+from q2.store import IssueStore
+from q2.submit import apply_submission
+from q2.tools import IssueTools
+
+from q2_paths import SEED, meeting
+
+THREAD = "thread-1"
+
+
+class CrashAfterFirstCreate:
+    """Store whose second create dies, standing in for the service going down midway through a submit."""
+
+    def __init__(self, inner):
+        self.inner = inner
+        self.creates = 0
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+    def create(self, *args):
+        if self.creates == 1:
+            raise RuntimeError("service went down")
+        self.creates += 1
+        return self.inner.create(*args)
+
+
+class LockedOnCreate:
+    def __init__(self, inner):
+        self.inner = inner
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+    def create(self, *args):
+        raise sqlite3.OperationalError("database is locked")
+
+
+@pytest.fixture
+def store(tmp_path):
+    return IssueStore.from_fixture(tmp_path / "issues.db", SEED / "issues.json")
+
+
+@pytest.fixture
+def tools(store):
+    return IssueTools(store, "u1001")
+
+
+@pytest.fixture
+def tm(tmp_path, model, users, store):
+    conn = sqlite3.connect(tmp_path / "checkpoints.db", check_same_thread=False)
+    return TaskManager(model, store, users, SqliteSaver(conn))
+
+
+def update_item(index, issue_id, title, assignee, status):
+    before = Fields(title=title, assignee=assignee, status="todo")
+    return CardItem(index=index, action="update", issue_id=issue_id, version=1, before=before,
+                    fields=Fields(title=title, assignee=assignee, status=status), source="s")
+
+
+def create_item(index, title, assignee):
+    return CardItem(index=index, action="create", issue_id=None, version=None, before=None,
+                    fields=Fields(title=title, assignee=assignee, status="todo"), source="s")
+
+
+def card(*items):
+    return Proposal(kind="meeting", items=list(items), blocked=[])
+
+
+def m1_card():
+    return card(
+        update_item(0, "ISSUE-1", "結帳頁 bug：優惠券折抵後金額錯誤", "u1001", "done"),
+        update_item(1, "ISSUE-2", "購物車頁載入過慢", "u1001", "in_progress"),
+        create_item(2, "結帳頁加上發票載具欄位", "u1002"),
+        create_item(3, "訂單匯出 CSV", "u1001"),
+    )
+
+
+def creates_card():
+    return card(create_item(0, "結帳頁加上發票載具欄位", "u1002"), create_item(1, "訂單匯出 CSV", "u1001"))
+
+
+def send_all(proposal, changes=None):
+    """The card as the browser would send it back; `changes` maps an index to the fields the user edited."""
+    edits = changes or {}
+    lines = []
+    for item in proposal.items:
+        line = {"index": item.index, "enabled": True, "issue_id": item.issue_id, **item.fields.model_dump()}
+        line.update(edits.get(item.index, {}))
+        lines.append(SubmittedItem(**line))
+    return Submission(items=lines)
+
+
+def by_index(result):
+    return {r.index: r for r in result.results}
+
+
+def titles(store):
+    return [i["title"] for i in store.all()]
+
+
+def test_only_enabled_lines_written_with_submitted_values(store, tools, users):
+    proposal = m1_card()
+    submission = send_all(proposal, {2: {"enabled": False}, 3: {"title": "訂單匯出 Excel"}})
+    result = apply_submission(proposal, submission, tools, users, THREAD)
+
+    assert result.status == "submitted"
+    got = by_index(result)
+    assert [got[i].outcome for i in range(4)] == ["written", "written", "disabled", "written"]
+    assert len(store.all()) == 13
+    assert "結帳頁加上發票載具欄位" not in titles(store)
+    new = store.get(got[3].issue_id)
+    assert new["title"] == "訂單匯出 Excel"
+    assert got[3].fields == Fields(title="訂單匯出 Excel", assignee="u1001", status="todo")
+    assert store.get("ISSUE-1")["status"] == "done"
+    assert store.get("ISSUE-2")["status"] == "in_progress"
+
+
+def test_issue_id_changed_on_card_is_blocked(store, tools, users):
+    proposal = m1_card()
+    before = store.get("ISSUE-6")
+    result = apply_submission(proposal, send_all(proposal, {1: {"issue_id": "ISSUE-6"}}), tools, users, THREAD)
+
+    line = by_index(result)[1]
+    assert line.outcome == "blocked"
+    assert line.reason == "工單編號與卡片不符"
+    assert store.get("ISSUE-6") == before
+    assert store.get("ISSUE-2")["version"] == 1
+
+
+def test_line_not_on_card_is_blocked(store, tools, users):
+    proposal = creates_card()
+    extra = SubmittedItem(index=9, enabled=True, issue_id="ISSUE-6", title="x", assignee="u1001", status="done")
+    result = apply_submission(proposal, Submission(items=[*send_all(proposal).items, extra]), tools, users, THREAD)
+
+    line = by_index(result)[9]
+    assert line.outcome == "blocked"
+    assert line.reason == "不屬於這張卡"
+    assert len(store.all()) == 14
+
+
+def test_same_index_sent_twice_is_blocked(store, tools, users):
+    proposal = creates_card()
+    first = send_all(proposal).items[0]
+    again = first.model_copy(update={"title": "另一個標題"})
+    result = apply_submission(proposal, Submission(items=[first, again]), tools, users, THREAD)
+
+    assert [r.outcome for r in result.results if r.index == 0] == ["written", "blocked"]
+    assert "另一個標題" not in titles(store)
+
+
+@pytest.mark.parametrize("field, value", [("status", "closed"), ("assignee", "u9999")])
+def test_invalid_field_is_blocked_naming_field_and_value(store, tools, users, field, value):
+    proposal = creates_card()
+    result = apply_submission(proposal, send_all(proposal, {0: {field: value}}), tools, users, THREAD)
+
+    line = by_index(result)[0]
+    assert line.outcome == "blocked"
+    assert field in line.reason
+    assert value in line.reason
+    assert len(store.all()) == 13
+
+
+@pytest.mark.parametrize("issue_id", ["ISSUE-6", "ISSUE-99"])
+def test_update_outside_scope_at_write_time_is_blocked(store, tools, users, issue_id):
+    proposal = card(update_item(0, issue_id, "金流退款 API 逾時", "u1005", "done"))
+    before = store.all()
+    result = apply_submission(proposal, send_all(proposal), tools, users, THREAD)
+
+    line = by_index(result)[0]
+    assert line.outcome == "blocked"
+    assert line.reason == "不在你的範圍"
+    assert store.all() == before
+
+
+def test_card_line_missing_from_submission_is_not_written(store, tools, users):
+    proposal = creates_card()
+    result = apply_submission(proposal, Submission(items=send_all(proposal).items[:1]), tools, users, THREAD)
+
+    got = by_index(result)
+    assert got[0].outcome == "written"
+    assert got[1].outcome == "disabled"
+    assert "訂單匯出 CSV" not in titles(store)
+
+
+def test_untouched_issue_written_and_version_bumped(store, tools, users):
+    proposal = card(update_item(0, "ISSUE-2", "購物車頁載入過慢", "u1001", "in_progress"))
+    result = apply_submission(proposal, send_all(proposal), tools, users, THREAD)
+
+    assert by_index(result)[0].outcome == "written"
+    assert store.get("ISSUE-2")["version"] == 2
+    assert store.get("ISSUE-2")["status"] == "in_progress"
+
+
+def test_issue_changed_after_card_is_not_written(store, tools, users):
+    proposal = card(update_item(0, "ISSUE-2", "購物車頁載入過慢", "u1001", "in_progress"))
+    store.update("ISSUE-2", {"status": "done"}, 1, "someone-else")
+    result = apply_submission(proposal, send_all(proposal), tools, users, THREAD)
+
+    line = by_index(result)[0]
+    assert line.outcome == "blocked"
+    assert line.reason == "工單已被修改"
+    assert store.get("ISSUE-2")["status"] == "done"
+    assert store.get("ISSUE-2")["version"] == 2
+
+
+def test_same_thread_twice_creates_once(store, tools, users):
+    proposal = creates_card()
+    first = apply_submission(proposal, send_all(proposal), tools, users, THREAD)
+    second = apply_submission(proposal, send_all(proposal), tools, users, THREAD)
+
+    assert len(store.all()) == 14
+    assert second == first
+
+
+def test_retry_after_crash_midway_does_not_duplicate(store, users):
+    proposal = creates_card()
+    with pytest.raises(RuntimeError):
+        apply_submission(proposal, send_all(proposal), IssueTools(CrashAfterFirstCreate(store), "u1001"),
+                         users, THREAD)
+    assert len(store.all()) == 13
+
+    result = apply_submission(proposal, send_all(proposal), IssueTools(store, "u1001"), users, THREAD)
+
+    assert [r.outcome for r in result.results] == ["written", "written"]
+    assert len(store.all()) == 14
+    assert titles(store).count("結帳頁加上發票載具欄位") == 1
+    assert titles(store).count("訂單匯出 CSV") == 1
+
+
+def test_store_error_marks_line_failed_with_error_type(store, users):
+    proposal = card(update_item(0, "ISSUE-2", "購物車頁載入過慢", "u1001", "in_progress"),
+                    create_item(1, "訂單匯出 CSV", "u1001"))
+    result = apply_submission(proposal, send_all(proposal), IssueTools(LockedOnCreate(store), "u1001"),
+                              users, THREAD)
+
+    got = by_index(result)
+    assert result.status == "submitted"
+    assert got[0].outcome == "written"
+    assert got[1].outcome == "failed"
+    assert got[1].error_type == "OperationalError"
+    assert "訂單匯出 CSV" not in titles(store)
+
+
+def test_cancel_writes_nothing_and_later_submit_returns_cancelled(tm, store):
+    before = store.all()
+    proposal = tm.propose("t-cancel", "u1001", "meeting", meeting("m1-weekly"))
+
+    cancelled = tm.cancel("t-cancel")
+    assert cancelled.status == "cancelled"
+    assert tm.card("t-cancel")["status"] == "cancelled"
+
+    again = tm.submit("t-cancel", send_all(proposal))
+    assert again.status == "cancelled"
+    assert again.results == []
+    assert store.all() == before
+
+
+@pytest.mark.parametrize("times", [2, 5])
+def test_repeat_submits_return_first_result_and_never_call_model(tm, store, model, times):
+    proposal = tm.propose(f"t-repeat-{times}", "u1001", "meeting", meeting("m1-weekly"))
+    creates = sum(1 for item in proposal.items if item.action == "create")
+    assert creates == 2
+    calls = model.calls
+
+    results = [tm.submit(f"t-repeat-{times}", send_all(proposal)) for _ in range(times)]
+
+    assert len(store.all()) == 12 + creates
+    assert all(r == results[0] for r in results)
+    assert results[0].status == "submitted"
+    assert model.calls == calls
