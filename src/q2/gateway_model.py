@@ -38,8 +38,10 @@ EXTRACT_PROMPT = ("你從會議紀錄找出待辦事項，每件是新增一張�
 REQUEST_PROMPT = ("使用者要修改一張他指的既有工單，或明確要求開一張新工單。"
                   "要修改時找出他指的是哪一張與要改的欄位，action 是 update；"
                   "明確要求開一張新工單時 action 是 create，標題、負責人、狀態只在原文講到時才填，沒講的不要寫。"
-                  "要修改某一張工單但沒說要改成什麼時，照樣回 update 與 issue_ref，field 填原文提到要改的欄位"
-                  "（title、assignee 或 status），沒提到欄位就不要寫 field；不要自己編新值，title、assignee、status 都不要寫。"
+                  "要修改某一張工單但沒說要改成什麼時，照樣回 update 與 issue_ref，"
+                  "原文提到哪個欄位就一定要填 field（標題是 title、負責人是 assignee、狀態是 status），"
+                  "例如「我要修改結帳頁狀態」→ field 是 status、「購物車那張的負責人要換」→ field 是 assignee；"
+                  "沒提到欄位才不寫 field；不要自己編新值，title、assignee、status 都不要寫。"
                   + ITEM_FORMAT)
 KINDS = get_args(Kind)
 

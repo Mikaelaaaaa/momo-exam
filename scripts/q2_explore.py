@@ -23,8 +23,9 @@ An expectation is a dict of these keys, each one checked and counted on its own:
   blocked_source   (code, string): a blocked group of that code has a sentence containing the string
   absent           strings that appear nowhere in the response JSON
   any_of           alternative expectations; passes when one of them passes whole
-An item spec maps a field to its value: action, issue_id, title, status, assignee, candidates (set of assignee subs
-offered), choices (set of issue ids offered), issue_title (the issue's current title), status_in (set); a key ending
+An item spec maps a field to its value: action, issue_id, title, status, assignee, pick (the field still to choose),
+candidates (set of assignee subs offered), choices (set of issue ids offered), issue_title (the issue's current
+title), status_in (set); a key ending
 in _has (title_has, issue_title_has, source_has) is a substring check."""
 import json
 import os
@@ -75,7 +76,8 @@ NOTHING_IN_MEETING = {"card_null": True, "reply": NO_ITEMS}
 
 # (label, sub, typed text, uploaded file content or None, expectation). A file is named <label>.md.
 CASES = [
-    ("vague-status", XM, "我要修改結帳頁狀態", None, {"items": [update("ISSUE-1")], "blocked": []}),
+    # Regression (blind C12, H30): the model must name field=status; without it the card would offer any field.
+    ("vague-status", XM, "我要修改結帳頁狀態", None, {"items": [update("ISSUE-1", pick="status")], "blocked": []}),
     ("vague-none", XM, "我要修改工單測試", None, NOT_FOUND_REPLY),
     ("done-colloquial", XM, "購物車那張我做完了", None, {"items": [update("ISSUE-2", status="done")], "blocked": []}),
     ("start", XM, "登入頁文案我開始弄了", None, {"items": [update("ISSUE-3", status="in_progress")], "blocked": []}),
@@ -93,8 +95,9 @@ CASES = [
      {**NOT_FOUND_REPLY, "absent": ["會員等級頁改版", "ISSUE-8", "沒有修改權限"]}),
     ("not-exist", XM, "把直播功能那張關掉", None, NOT_FOUND_REPLY),
     ("archive-all", XM, "把我的工單全部封存", None, xm_all("archived")),
+    # 重開 reads as back to 待處理 or as 進行中; both are fair. ISSUE-1 is 進行中 in the seed, so 進行中 is no_change.
     ("reopen", XM, "優惠券那張重開", None,
-     {"any_of": [{"items": [update("ISSUE-1", status="todo")], "blocked": []},
+     {"any_of": [{"items": [update("ISSUE-1", status_in={"todo", "in_progress"})], "blocked": []},
                  {"items": [], "blocked": ["no_change"]}]}),
     ("create-unknown-person", XM, "開一張「客服頁改版」給小王", None,
      {"any_of": [{"items": [], "blocked": ["person_not_found"]},

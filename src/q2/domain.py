@@ -12,6 +12,8 @@ Status = Literal[tuple(STATUS_LABELS)]
 Action = Literal["create", "update"]
 MatchMethod = Literal["picked", "id", "contains", "similar"]
 FieldName = Literal["title", "assignee", "status"]
+# A card line's field still to choose: the one the request named, or "any" when it said no new value and no field.
+Pick = Literal["title", "assignee", "status", "any"]
 
 # Every reason and reply text shown to the user, defined once (m-contract.md).
 OUT_OF_SCOPE = "這張工單不在你的範圍"
@@ -28,6 +30,7 @@ MINE_HEADER = "你目前的工單："
 NO_ISSUES = "你目前沒有工單。"
 NO_ISSUES_TO_CHANGE = "你目前沒有可以修改的工單。"
 NOTHING_TO_CHANGE = "沒有變更"
+PICK_ANY = "請選要改的內容"
 # The line shown above a card (cards.MeetingProposalV1.message and IssueUpdateV1.message).
 MEETING_FOUND = "從會議紀錄找到 {count} 項待辦"
 MEETING_NOTHING_WRITABLE = "這份會議紀錄裡沒有你可以寫入的待辦："
@@ -121,7 +124,8 @@ class CardItem(Strict):
     """One confirmable line on the card. `before` and `version` are set for an update, None for a create.
     issue_ref, match_method and match_ratio say how the meeting's wording found an update's issue; assignee_said is
     the name the meeting used, assignee_candidates the subs when it matched several people; note is the reporter
-    notice of a create; pick is the field the user still has to choose on a request update that said no new value.
+    notice of a create; pick is the field the user still has to choose on a request update that said no new value,
+    "any" when it named no field either.
     An update whose wording is contained in several of the caller's titles has issue_candidates, and issue_id,
     version, before, fields and match_ratio None, until the user picks one of them on the card."""
 
@@ -138,7 +142,7 @@ class CardItem(Strict):
     assignee_said: str | None = None
     assignee_candidates: list[str] | None = None
     note: str | None = None
-    pick: FieldName | None = None
+    pick: Pick | None = None
     issue_candidates: list[IssueChoice] | None = None
 
 

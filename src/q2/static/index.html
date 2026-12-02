@@ -372,16 +372,18 @@ function editableLine(item, box){
   if (pickSt) st.append(el("option",{value:""},"請選擇"));
   for (const c of item.status.choices) st.append(el("option",{value:c.value},c.label));
   st.value = pickSt ? "" : item.status.value;
-  /* 對話只說要改哪個欄位、沒說新值：那一欄標出來，下拉停在「請選擇」 */
-  title.classList.toggle("pick", item.pick === "title");
-  who.classList.toggle("pick", item.pick === "assignee");
-  st.classList.toggle("pick", item.pick === "status");
+  /* 對話只說要改哪個欄位、沒說新值：那一欄標出來，下拉停在「請選擇」；連欄位都沒說（any）：三欄都標，至少改一欄才可送出 */
+  const any = item.pick === "any";
+  title.classList.toggle("pick", any || item.pick === "title");
+  who.classList.toggle("pick", any || item.pick === "assignee");
+  st.classList.toggle("pick", any || item.pick === "status");
   if (isNew) title.placeholder = "請輸入標題";
   title.addEventListener("input", () => updateCount(box));
   who.addEventListener("change", () => updateCount(box));
   st.addEventListener("change", () => updateCount(box));
   row.append(el("div",{class:"fields"}, el("label",{},"標題",title), el("label",{},"負責人",who), el("label",{},"狀態",st)));
   if (item.assignee.hint) row.append(el("div",{class:"diff"}, item.assignee.hint));
+  if (item.pick_hint) row.append(el("div",{class:"diff","data-testid":"line-pick-hint"}, item.pick_hint));
 
   if (item.before) {
     const before = el("div",{class:"diff","data-testid":"line-before"});

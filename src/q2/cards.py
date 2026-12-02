@@ -1,7 +1,7 @@
 """Versioned card templates. The model only supplies domain data; the card's structure comes from here.
 
 Every string from the meeting notes (source, title, reason) is a plain JSON string; the page sets it with textContent."""
-from q2.domain import (AMBIGUOUS_ASSIGNEE, BLOCKED_KINDS, MEETING_FOUND, MEETING_NOTHING_WRITABLE, NO_ITEMS,
+from q2.domain import (AMBIGUOUS_ASSIGNEE, BLOCKED_KINDS, MEETING_FOUND, MEETING_NOTHING_WRITABLE, NO_ITEMS, PICK_ANY,
                        REQUEST_CREATE, REQUEST_STATUS, REQUEST_UNHANDLED, REQUEST_UPDATE, SEVERAL_ASSIGNEES,
                        STATUS_LABELS, Proposal, Submission, SubmitResult)
 from q2.resolve import said_names
@@ -146,7 +146,8 @@ class MeetingProposalV1:
 
     def to_card(self, thread_id, proposal, scope, users, issues):
         """Editable card: one entry per CardItem (editable title, assignee, status limited to the four Status values,
-        an enabled toggle, the source sentence as plain text, the reporter note, the field still to pick or None), the
+        an enabled toggle, the source sentence as plain text, the reporter note, the field still to pick or None and
+        pick_hint, PICK_ANY when every field is open to pick), the
         blocked groups, and two actions:
         submit, cancel. Assignee choices are the whole roster sorted by sub; an update's issue choices are `scope`
         (store.in_scope of the caller), except on a line with issue_candidates (candidate_issue), whose title is ""
@@ -174,6 +175,7 @@ class MeetingProposalV1:
                 "source": i.source,
                 "note": i.note,
                 "pick": i.pick,
+                "pick_hint": PICK_ANY if i.pick == "any" else None,
             })
         return self._card(thread_id, proposal, "open", ACTIONS, items, None)
 

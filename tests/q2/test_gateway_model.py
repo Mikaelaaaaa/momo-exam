@@ -270,10 +270,12 @@ def test_request_prompt_lets_an_explicit_open_request_be_a_create_with_only_what
 def test_request_prompt_names_the_field_asked_about_without_inventing_its_new_value():
     extract, request = system_prompts()
 
-    sentence = ("要修改某一張工單但沒說要改成什麼時，照樣回 update 與 issue_ref，field 填原文提到要改的欄位"
-                "（title、assignee 或 status），沒提到欄位就不要寫 field；不要自己編新值")
+    sentence = ("要修改某一張工單但沒說要改成什麼時，照樣回 update 與 issue_ref，"
+                "原文提到哪個欄位就一定要填 field（標題是 title、負責人是 assignee、狀態是 status），"
+                "例如「我要修改結帳頁狀態」→ field 是 status")
     assert sentence in request
     assert sentence not in extract
+    assert "沒提到欄位才不寫 field；不要自己編新值" in request
 
 
 def test_classify_prompt_counts_an_explicit_open_request_as_request():

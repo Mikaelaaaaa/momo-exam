@@ -6,7 +6,8 @@ from pydantic import ValidationError
 
 from q2 import cards
 from q2.cards import IssueUpdateV1, MeetingProposalV1, TemplateNotFound, get_template, render
-from q2.domain import STATUS_LABELS, Blocked, CardItem, Fields, ItemResult, Proposal, Status, Submission, SubmitResult
+from q2.domain import (PICK_ANY, STATUS_LABELS, Blocked, CardItem, Fields, ItemResult, Proposal, Status, Submission,
+                       SubmitResult)
 from q2.store import IssueStore
 
 INDEX_HTML = Path(__file__).resolve().parents[2] / "src" / "q2" / "static" / "index.html"
@@ -254,8 +255,22 @@ def test_a_line_without_a_new_value_shows_the_issues_current_values_and_the_fiel
     assert shown["issue"]["choices"] == U1001_SCOPE
 
 
+def test_h30_a_line_with_any_field_to_pick_keeps_the_current_values_and_carries_the_servers_hint():
+    current = Fields(title="結帳頁 bug：優惠券折抵後金額錯誤", assignee="u1001", status="in_progress")
+    item = line(index=0, action="update", issue_id="ISSUE-1", version=1, issue_ref="結帳頁", match_method="contains",
+                match_ratio=0.3, before=current, fields=current, source="我要修改結帳頁狀態", pick="any")
+
+    [shown] = IssueUpdateV1().to_card("t-2", Proposal(kind="request", blocked=[], items=[item]),
+                                      STORE.in_scope("u1001"), USERS, ISSUES)["items"]
+
+    assert (shown["pick"], shown["pick_hint"]) == ("any", PICK_ANY)
+    assert (shown["title"], shown["assignee"]["value"], shown["status"]["value"]) == (
+        "結帳頁 bug：優惠券折抵後金額錯誤", "u1001", "in_progress")
+
+
 def test_lines_with_their_new_values_have_nothing_to_pick():
     assert [i["pick"] for i in to_card(m1_weekly())["items"]] == [None, None, None, None]
+    assert [i["pick_hint"] for i in to_card(m1_weekly())["items"]] == [None, None, None, None]
 
 
 def test_a_pick_outside_title_assignee_and_status_fails_validation():

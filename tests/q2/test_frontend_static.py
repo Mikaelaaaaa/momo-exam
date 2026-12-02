@@ -183,8 +183,18 @@ def test_the_field_to_pick_starts_on_an_empty_please_choose_option_that_cannot_b
     assert 'if (pickSt) st.append(el("option",{value:""},"請選擇"));' in script
     assert 'st.value = pickSt ? "" : item.status.value;' in script
     assert 'item.assignee.value === null || item.pick === "assignee"' in script
-    assert 'title.classList.toggle("pick", item.pick === "title");' in script
+    assert 'title.classList.toggle("pick", any || item.pick === "title");' in script
     assert "row.querySelector('select.pick option[value=\"\"]:checked') !== null" in script
+
+
+def test_h30_a_line_with_any_field_to_pick_shows_the_servers_hint_and_marks_every_field(page, source):
+    script = "".join(page.scripts)
+
+    assert 'if (item.pick_hint) row.append(el("div",{class:"diff","data-testid":"line-pick-hint"}, item.pick_hint));' \
+        in script
+    assert 'const any = item.pick === "any";' in script
+    assert 'who.classList.toggle("pick", any || item.pick === "assignee");' in script
+    assert "請選要改的內容" not in source
 
 
 def test_s1_an_issue_still_to_pick_starts_on_please_choose_and_keeps_submit_disabled(page):

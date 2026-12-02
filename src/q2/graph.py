@@ -427,8 +427,9 @@ class TaskManager:
         """Build the Proposal from the resolved candidates. An update whose issue left the caller's scope since match
         is blocked OUT_OF_SCOPE. An update whose every new value equals the issue's current one is blocked
         沒有變更 (no_change), and so is a meeting update with no new value; a request update with no new value
-        goes on the card with the current values and `pick` set to the field the model said was mentioned, for the
-        user to choose. A later update of an issue already on the card is blocked 與第 N 筆是同一張工單 (N the earlier
+        goes on the card with the current values and `pick` set to the field the model said was mentioned, or "any"
+        when it named none (having no new value is what the server goes by, not which words were said), for the user
+        to choose. A later update of an issue already on the card is blocked 與第 N 筆是同一張工單 (N the earlier
         line's index). The rest become CardItems numbered from 0, an update's fields being the issue's current values
         overlaid with the proposed ones; an assignee name matching several people overlays None. An update with
         issue_candidates is one line with no issue, version, before or fields, and an IssueChoice per candidate still
@@ -460,7 +461,8 @@ class TaskManager:
             if item["assignee_said"] is not None:
                 proposed["assignee"] = item["assignee"]
             to_pick = not proposed and state["kind"] == "request"
-            same = all(before[f] == value for before in befores for f, value in proposed.items())
+            pick = (item["field"] or "any") if to_pick else None
+            same =all(before[f] == value for before in befores for f, value in proposed.items())
             if (not proposed and not to_pick) or (proposed and same):
                 blocked.append(blocked_line(item["issue_id"], item, NOTHING_TO_CHANGE, "no_change"))
                 continue
@@ -469,8 +471,8 @@ class TaskManager:
                                        fields=Fields(**{**before, **proposed}))
                            for current, before in zip(currents, befores, strict=True)]
                 items.append(CardItem(index=len(items), action="update", issue_id=None, version=None, before=None,
-                                      fields=None, source=item["source"], pick=item["field"] if to_pick else None,
-                                      issue_candidates=choices, **mapping))
+                                      fields=None, source=item["source"], pick=pick, issue_candidates=choices,
+                                      **mapping))
                 continue
             current, before = currents[0], befores[0]
             if item["issue_id"] in on_card:
@@ -482,7 +484,7 @@ class TaskManager:
             items.append(CardItem(index=len(items), action="update", issue_id=item["issue_id"],
                                   version=current["version"], before=Fields(**before),
                                   fields=Fields(**{**before, **proposed}), source=item["source"],
-                                  pick=item["field"] if to_pick else None, **mapping))
+                                  pick=pick, **mapping))
         proposal = Proposal(kind=state["kind"], items=items, blocked=[Blocked(**b) for b in blocked])
         if items:
             return {"proposal": proposal.model_dump(), "status": "open"}

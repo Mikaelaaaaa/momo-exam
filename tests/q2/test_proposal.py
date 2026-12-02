@@ -1087,13 +1087,25 @@ def test_request_naming_an_issue_without_a_new_value_is_a_line_of_its_current_va
     assert store.all() == before
 
 
-def test_request_without_a_new_value_or_a_field_is_a_line_with_nothing_to_pick(store, checkpointer):
+@pytest.mark.parametrize("text", ["我要改 ISSUE-2", "我要修改結帳頁狀態"])
+def test_h30_request_without_a_new_value_or_a_field_lets_the_user_pick_any_field(store, checkpointer, text):
+    """At temperature 0 the model left out field=status for 「我要修改結帳頁狀態」; having no new value is the fact
+    the server goes by, so every field is open to pick."""
     model = FakeModel([{"action": "update", "issue_ref": "ISSUE-2"}])
-    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "request", "我要改 ISSUE-2")
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "request", text)
 
     [item] = proposal.items
-    assert (item.issue_id, item.pick) == ("ISSUE-2", None)
+    assert (item.issue_id, item.pick) == ("ISSUE-2", "any")
     assert item.fields == item.before
+
+
+def test_h30_a_meeting_update_without_a_new_value_is_still_no_change(store, checkpointer):
+    model = FakeModel([{"action": "update", "issue_ref": "ISSUE-2", "source": "王小明：購物車那張再看看"}])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", "王小明：購物車那張再看看")
+
+    assert proposal.items == []
+    assert [b.code for b in proposal.blocked] == ["no_change"]
 
 
 def test_a_line_with_a_new_value_has_nothing_to_pick(tm):
