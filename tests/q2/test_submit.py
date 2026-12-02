@@ -15,6 +15,7 @@ from q2.tools import IssueTools
 from q2_paths import SEED, meeting
 
 THREAD = "thread-1"
+OUT_OF_SCOPE = "這張工單不在你的範圍"
 
 
 class CrashAfterFirstCreate:
@@ -32,6 +33,19 @@ class CrashAfterFirstCreate:
             raise RuntimeError("service went down")
         self.creates += 1
         return self.inner.create(*args)
+
+
+class DownOnCreate:
+    """Store that dies on every create, standing in for the service going down after a card's updates were written."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+    def create(self, *args):
+        raise RuntimeError("service went down")
 
 
 class SlowCreate:
@@ -139,16 +153,113 @@ def test_only_enabled_lines_written_with_submitted_values(store, tools, users):
     assert store.get("ISSUE-2")["status"] == "in_progress"
 
 
-def test_issue_id_changed_on_card_is_blocked(store, tools, users):
-    proposal = m1_card()
-    before = store.get("ISSUE-6")
-    result = apply_submission(proposal, send_all(proposal, {1: {"issue_id": "ISSUE-6"}}), tools, users, THREAD)
+def test_update_remapped_to_issue_in_scope_writes_it_at_its_current_version(store, tools, users):
+    store.update("ISSUE-10", {"status": "in_progress"}, 1, "someone-else")
+    card_issue = store.get("ISSUE-2")
+    proposal = card(update_item(0, "ISSUE-2", "購物車頁載入過慢", "u1001", "done"))
 
-    line = by_index(result)[1]
+    remap = {"issue_id": "ISSUE-10", "title": "訂單查詢頁分頁錯誤", "assignee": "u1004"}
+    result = apply_submission(proposal, send_all(proposal, {0: remap}), tools, users, THREAD)
+
+    line = by_index(result)[0]
+    assert line.outcome == "written"
+    assert line.issue_id == "ISSUE-10"
+    assert line.fields == Fields(title="訂單查詢頁分頁錯誤", assignee="u1004", status="done")
+    written = store.get("ISSUE-10")
+    assert (written["status"], written["version"]) == ("done", 3)
+    assert store.get("ISSUE-2") == card_issue
+
+
+@pytest.mark.parametrize("issue_id", ["ISSUE-6", "ISSUE-99"])
+def test_update_remapped_outside_scope_or_unknown_is_blocked(store, tools, users, issue_id):
+    proposal = card(update_item(0, "ISSUE-2", "購物車頁載入過慢", "u1001", "done"))
+    before = store.all()
+    result = apply_submission(proposal, send_all(proposal, {0: {"issue_id": issue_id}}), tools, users, THREAD)
+
+    line = by_index(result)[0]
     assert line.outcome == "blocked"
-    assert line.reason == "工單編號與卡片不符"
-    assert store.get("ISSUE-6") == before
+    assert line.reason == OUT_OF_SCOPE
+    assert store.all() == before
+
+
+def test_create_line_sent_with_an_issue_id_is_blocked(store, tools, users):
+    proposal = creates_card()
+    result = apply_submission(proposal, send_all(proposal, {0: {"issue_id": "ISSUE-2"}}), tools, users, THREAD)
+
+    got = by_index(result)
+    assert got[0].outcome == "blocked"
+    assert got[0].reason == "工單編號與卡片不符"
     assert store.get("ISSUE-2")["version"] == 1
+    assert "結帳頁加上發票載具欄位" not in titles(store)
+
+
+def remapped_card():
+    return card(update_item(0, "ISSUE-2", "購物車頁載入過慢", "u1001", "done"),
+                create_item(1, "結帳頁加上發票載具欄位", "u1002"), create_item(2, "訂單匯出 CSV", "u1001"))
+
+
+def test_retry_with_same_remap_after_crash_replays_the_remapped_write(store, users):
+    proposal = remapped_card()
+    remap = send_all(proposal, {0: {"issue_id": "ISSUE-10"}})
+    with pytest.raises(RuntimeError):
+        apply_submission(proposal, remap, IssueTools(CrashAfterFirstCreate(store), "u1001"), users, THREAD)
+    assert store.get("ISSUE-10")["version"] == 2
+
+    result = apply_submission(proposal, remap, IssueTools(store, "u1001"), users, THREAD)
+
+    got = by_index(result)
+    assert [got[i].outcome for i in range(3)] == ["written"] * 3
+    assert got[0].issue_id == "ISSUE-10"
+    assert store.get("ISSUE-10")["version"] == 2
+    assert store.get("ISSUE-2")["version"] == 1
+    assert len(store.all()) == 14
+
+
+def test_retry_with_other_remap_after_crash_writes_nothing(store, users):
+    proposal = remapped_card()
+    with pytest.raises(RuntimeError):
+        apply_submission(proposal, send_all(proposal, {0: {"issue_id": "ISSUE-10"}}),
+                         IssueTools(CrashAfterFirstCreate(store), "u1001"), users, THREAD)
+    before = store.all()
+
+    result = apply_submission(proposal, send_all(proposal, {0: {"issue_id": "ISSUE-3"}}),
+                              IssueTools(store, "u1001"), users, THREAD)
+
+    assert [(r.outcome, r.reason) for r in result.results] == [("blocked", "這張卡已在送出中或已送出")] * 3
+    assert store.all() == before
+
+
+@pytest.mark.parametrize("item", [
+    create_item(0, "結帳頁加上發票載具欄位", "u1002"),
+    update_item(0, "ISSUE-2", "購物車頁載入過慢", "u1001", "done"),
+], ids=["create", "update"])
+def test_empty_assignee_is_blocked_asking_to_choose(store, tools, users, item):
+    proposal = card(item)
+    before = store.all()
+    result = apply_submission(proposal, send_all(proposal, {0: {"assignee": ""}}), tools, users, THREAD)
+
+    line = by_index(result)[0]
+    assert line.outcome == "blocked"
+    assert line.reason == "請選負責人"
+    assert store.all() == before
+
+
+def ambiguous_create(index, title):
+    """A create whose assignee 小明 matched two people: the card leaves the assignee empty for the user to choose."""
+    return CardItem(index=index, action="create", issue_id=None, version=None, before=None,
+                    fields=Fields(title=title, assignee=None, status="todo"), source="s",
+                    issue_ref=None, match_method=None, match_ratio=None, assignee_said="小明",
+                    assignee_candidates=["u1001", "u1006"], note=None)
+
+
+def test_ambiguous_assignee_written_with_the_chosen_candidate(store, tools, users):
+    proposal = card(ambiguous_create(0, "結帳頁加上發票載具欄位"))
+    result = apply_submission(proposal, send_all(proposal, {0: {"assignee": "u1001"}}), tools, users, THREAD)
+
+    line = by_index(result)[0]
+    assert line.outcome == "written"
+    assert store.get(line.issue_id)["assignee"] == "u1001"
+    assert line.fields == Fields(title="結帳頁加上發票載具欄位", assignee="u1001", status="todo")
 
 
 def test_line_not_on_card_is_blocked(store, tools, users):
@@ -221,7 +332,7 @@ def test_update_outside_scope_at_write_time_is_blocked(store, tools, users, issu
 
     line = by_index(result)[0]
     assert line.outcome == "blocked"
-    assert line.reason == "不在你的範圍"
+    assert line.reason == OUT_OF_SCOPE
     assert store.all() == before
 
 
@@ -357,7 +468,7 @@ def cancel_after(delay, tm):
 def test_concurrent_submits_of_one_card_write_one_set(tmp_path, model, users, store):
     tm = slow_manager(tmp_path, model, users, store)
     proposal = tm.propose(THREAD, "u1001", "meeting", meeting("m1-weekly"))
-    edited = send_all(proposal, {3: {"title": "訂單匯出 Excel"}})
+    edited = send_all(proposal, {2: {"title": "結帳頁加上手機條碼欄位"}})
     barrier = threading.Barrier(2)
     with ThreadPoolExecutor(max_workers=2) as pool:
         runs = [pool.submit(submit_after, barrier, tm, s) for s in (send_all(proposal), edited)]
@@ -365,8 +476,8 @@ def test_concurrent_submits_of_one_card_write_one_set(tmp_path, model, users, st
 
     assert results[0] == results[1]
     assert results[0] == SubmitResult.model_validate(tm.card(THREAD)["result"])
-    assert [r.outcome for r in results[0].results] == ["written"] * 4
-    assert len(store.all()) == 14
+    assert [r.outcome for r in results[0].results] == ["written"] * 3
+    assert len(store.all()) == 13
 
 
 def test_cancel_during_a_submit_agrees_with_the_card(tmp_path, model, users, store):
@@ -379,18 +490,19 @@ def test_cancel_during_a_submit_agrees_with_the_card(tmp_path, model, users, sto
 
     assert results[1] == results[0]
     assert results[0].status == tm.card(THREAD)["status"] == "submitted"
-    assert len(store.all()) == 14
+    assert len(store.all()) == 13
 
 
 def crashed_midway(tmp_path, model, users, store):
-    """Propose m1-weekly and submit it through a store that dies on the second create, after both updates and the
-    first create were written. Returns the card and a TaskManager restarted on the same checkpoint connection."""
+    """Propose m1-weekly and submit it through a store that dies on the create, after both updates were written.
+    Returns the card and a TaskManager restarted on the same checkpoint connection."""
     conn = sqlite3.connect(tmp_path / "crash-checkpoints.db", check_same_thread=False)
-    crashing = TaskManager(model, CrashAfterFirstCreate(store), users, SqliteSaver(conn))
+    crashing = TaskManager(model, DownOnCreate(store), users, SqliteSaver(conn))
     proposal = crashing.propose(THREAD, "u1001", "meeting", meeting("m1-weekly"))
     with pytest.raises(RuntimeError):
         crashing.submit(THREAD, send_all(proposal))
-    assert len(store.all()) == 13
+    assert len(store.all()) == 12
+    assert [store.get(i)["version"] for i in ("ISSUE-1", "ISSUE-2")] == [2, 2]
     return proposal, TaskManager(model, store, users, SqliteSaver(conn))
 
 
@@ -403,31 +515,31 @@ def test_cancel_after_crash_midway_writes_nothing(tmp_path, model, users, store)
     assert [(r.index, r.outcome, r.reason) for r in result.results] == [
         (item.index, "blocked", "已在送出中") for item in proposal.items]
     assert store.all() == before
-    assert "訂單匯出 CSV" not in titles(store)
+    assert "結帳頁加上發票載具欄位" not in titles(store)
 
 
-@pytest.mark.parametrize("change", [{"enabled": False}, {"title": "訂單匯出 Excel"}])
+@pytest.mark.parametrize("change", [{"enabled": False}, {"title": "結帳頁加上手機條碼欄位"}])
 def test_changed_resubmit_after_crash_midway_writes_nothing(tmp_path, model, users, store, change):
     proposal, tm = crashed_midway(tmp_path, model, users, store)
     before = store.all()
 
-    result = tm.submit(THREAD, send_all(proposal, {3: change}))
+    result = tm.submit(THREAD, send_all(proposal, {2: change}))
 
-    assert [(r.outcome, r.reason) for r in result.results] == [("blocked", "這張卡已在送出中或已送出")] * 4
+    assert [(r.outcome, r.reason) for r in result.results] == [("blocked", "這張卡已在送出中或已送出")] * 3
     assert store.all() == before
     assert tm.card(THREAD)["status"] == "open"
 
 
 def test_same_resubmit_after_crash_midway_finishes(tmp_path, model, users, store):
     proposal, tm = crashed_midway(tmp_path, model, users, store)
-    tm.submit(THREAD, send_all(proposal, {3: {"enabled": False}}))
+    tm.submit(THREAD, send_all(proposal, {2: {"enabled": False}}))
 
     result = tm.submit(THREAD, send_all(proposal))
 
-    assert [r.outcome for r in result.results] == ["written"] * 4
-    assert len(store.all()) == 14
+    assert [r.outcome for r in result.results] == ["written"] * 3
+    assert len(store.all()) == 13
     assert titles(store).count("結帳頁加上發票載具欄位") == 1
-    assert titles(store).count("訂單匯出 CSV") == 1
+    assert [store.get(i)["version"] for i in ("ISSUE-1", "ISSUE-2")] == [2, 2]
     assert tm.card(THREAD)["status"] == "submitted"
 
 
@@ -463,7 +575,7 @@ def test_cancel_writes_nothing_and_later_submit_returns_cancelled(tm, store):
 def test_repeat_submits_return_first_result_and_never_call_model(tm, store, model, times):
     proposal = tm.propose(f"t-repeat-{times}", "u1001", "meeting", meeting("m1-weekly"))
     creates = sum(1 for item in proposal.items if item.action == "create")
-    assert creates == 2
+    assert creates == 1
     calls = model.calls
 
     results = [tm.submit(f"t-repeat-{times}", send_all(proposal)) for _ in range(times)]

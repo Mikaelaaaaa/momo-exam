@@ -1,24 +1,22 @@
-import difflib
+import re
 import threading
-from operator import itemgetter
 from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 from pydantic import ValidationError
 
-from q2.domain import Blocked, CardItem, Fields, Proposal, ProposedItem, Submission, SubmitResult
+from q2.domain import (ALL_ISSUES, NO_MATCH, OTHER_REPLY, OUT_OF_SCOPE, REPORTER_NOTE, UNKNOWN_PERSON, Blocked,
+                       CardItem, Fields, Proposal, ProposedItem, Submission, SubmitResult)
+from q2.resolve import match_issue, resolve_person
 from q2.store import digest
 from q2.submit import CLAIMED, all_blocked, apply_submission
 from q2.tools import IssueTools
 
-MATCH_THRESHOLD = 0.8
-OUT_OF_SCOPE = "不在你的範圍"
-NO_MATCH = "找不到對應的工單"
 FLOW_B_CREATE = "流程 B 只能修改既有工單"
 NOTHING_TO_CHANGE = "沒有要改的欄位"
 IN_SUBMISSION = "已在送出中"
-OTHER_REPLY = "我只處理會議紀錄或單張工單的修改。請貼上會議紀錄，或說明要改哪一張工單。"
+ISSUE_ID = re.compile(r"ISSUE-\d+")
 
 # shortcut: one in-process lock per thread_id kept for the process lifetime, fine for a single pod; with several pods
 # only the store's claim keeps a second submit from writing, so move this to a store-side lock then.
@@ -32,11 +30,14 @@ def resume_lock(thread_id):
 
 
 def schema_blocked(item, detail):
-    # A wrong-typed issue_id or source is only shown as empty; the reason names the field.
-    issue_id, source = item.get("issue_id"), item.get("source", "")
-    return Blocked(issue_id=issue_id if isinstance(issue_id, str) else None,
-                   source=source if isinstance(source, str) else "",
+    # The model names no issue, so none is shown; a wrong-typed source is shown as empty; the reason names the field.
+    source = item.get("source", "")
+    return Blocked(issue_id=None, source=source if isinstance(source, str) else "",
                    reason=f"不合 schema：{detail}").model_dump()
+
+
+def blocked_line(issue_id, item, reason):
+    return Blocked(issue_id=issue_id, source=item["source"], reason=reason).model_dump()
 
 
 def error_detail(error):
@@ -44,26 +45,64 @@ def error_detail(error):
     return "；".join(f"{'.'.join(map(str, e['loc']))} {e['msg']}" for e in error.errors())
 
 
-def semantic_problem(item, users):
-    """What a schema-valid item still lacks, or None."""
-    if item["assignee"] is not None and item["assignee"] not in users:
-        return "assignee 不是已知的使用者"
-    if item["action"] == "update" and item["issue_id"] is None and item["title"] is None:
-        return "update 需要 issue_id 或 title"
-    return None
-
-
 def create_problem(item):
     missing = [f for f in ("title", "assignee", "status") if item[f] is None]
     return f"create 缺少 {', '.join(missing)}" if missing else None
 
 
-def best_match(title, issues, scope_ids):
-    """The issue whose title is most similar, if it reaches MATCH_THRESHOLD; on a tie the in-scope issue wins."""
-    scored = [(difflib.SequenceMatcher(None, title, i["title"]).ratio(), i["issue_id"] in scope_ids, i)
-              for i in issues]
-    ratio, _, issue = max(scored, key=itemgetter(0, 1), default=(0.0, False, None))
-    return issue if ratio >= MATCH_THRESHOLD else None
+def resolve_item(item, kind, issues, scope_ids, users):
+    """Map one ProposedItem dict to the issue store and the roster. Returns ("blocked", Blocked dict) or
+    ("candidate", item dict with issue_id, issue_ref, match_method, match_ratio, assignee (a sub, or None when no
+    name was said or several people match), assignee_said, assignee_candidates and note).
+
+    In order: all_issues is blocked ALL_ISSUES; a flow B create is blocked FLOW_B_CREATE. The issue is looked up
+    with match_issue over every issue, by issue_ref, or in flow A by title when there is no issue_ref (an update's
+    title then doubles as its new title, a create's title per D4 turns it into an update). A found issue outside the
+    caller's scope is blocked OUT_OF_SCOPE naming no issue unless the caller typed its id; an update with nothing
+    found is blocked NO_MATCH, or OUT_OF_SCOPE with the id when the reference is an issue id, so a nonexistent id
+    reads the same as someone else's. A create missing title, assignee or status is blocked as schema. A name said
+    for the assignee that matches no one is blocked UNKNOWN_PERSON. The reporter named for a create becomes a note;
+    the caller is always the reporter, and an update cannot change its reporter."""
+    if item["all_issues"]:
+        return "blocked", blocked_line(None, item, ALL_ISSUES)
+    if item["action"] == "create" and kind == "request":
+        return "blocked", blocked_line(None, item, FLOW_B_CREATE)
+    ref = item["issue_ref"] if item["action"] == "update" else None
+    if ref is None and kind == "meeting":
+        ref = item["title"]
+    found = None if ref is None else match_issue(ref, issues, scope_ids)
+    if item["action"] == "update" and found is None:
+        if ref is None:
+            needed = "issue_ref 或 title" if kind == "meeting" else "issue_ref"
+            return "blocked", schema_blocked(item, f"update 需要 {needed}")
+        if ISSUE_ID.fullmatch(ref.strip()):
+            return "blocked", blocked_line(ref.strip(), item, OUT_OF_SCOPE)
+        return "blocked", blocked_line(None, item, NO_MATCH)
+    if found is not None and found.issue["issue_id"] not in scope_ids:
+        return "blocked", blocked_line(ref.strip() if found.method == "id" else None, item, OUT_OF_SCOPE)
+    if found is None:
+        problem = create_problem(item)
+        if problem is not None:
+            return "blocked", schema_blocked(item, problem)
+    issue_id = None if found is None else found.issue["issue_id"]
+    subs = None if item["assignee"] is None else resolve_person(item["assignee"], users)
+    if subs == []:
+        return "blocked", blocked_line(issue_id, item, UNKNOWN_PERSON)
+    note = None
+    if found is None and item["reporter"] is not None:
+        note = REPORTER_NOTE.format(reporter=item["reporter"])
+    return "candidate", {
+        **item,
+        "action": "create" if found is None else "update",
+        "issue_id": issue_id,
+        "issue_ref": None if found is None else ref,
+        "match_method": None if found is None else found.method,
+        "match_ratio": None if found is None else found.ratio,
+        "assignee": subs[0] if subs is not None and len(subs) == 1 else None,
+        "assignee_said": item["assignee"],
+        "assignee_candidates": subs if subs is not None and len(subs) > 1 else None,
+        "note": note,
+    }
 
 
 class State(TypedDict, total=False):
@@ -82,7 +121,7 @@ class State(TypedDict, total=False):
 class TaskManager:
     """The task_manager graph. A thread started without a kind (chat) first asks the model to classify the text:
     "meeting" and "request" continue to parse, "other" ends at answer with OTHER_REPLY and no proposal.
-    kind "meeting" (flow A) runs parse, match, check; kind "request" (flow B) skips match.
+    kind "meeting" (flow A) and kind "request" (flow B) both run parse, match, check.
     The graph stops at confirm until the user submits or cancels, so nothing is written before that."""
 
     def __init__(self, model, store, users, checkpointer):
@@ -99,7 +138,7 @@ class TaskManager:
         builder.add_conditional_edges(START, self.at_start, ["classify", "parse"])
         builder.add_conditional_edges("classify", self.after_classify, ["parse", "answer"])
         builder.add_edge("answer", END)
-        builder.add_conditional_edges("parse", self.after_parse, ["match", "check"])
+        builder.add_edge("parse", "match")
         builder.add_edge("match", "check")
         builder.add_edge("check", "confirm")
         builder.add_edge("confirm", END)
@@ -135,79 +174,48 @@ class TaskManager:
                 # A request is one sentence from the user, so that sentence is the source of what was parsed from it.
                 raw = {**raw, "source": state["text"]}
             try:
-                item = ProposedItem.model_validate(raw).model_dump()
+                candidates.append(ProposedItem.model_validate(raw).model_dump())
             except ValidationError as e:
                 blocked.append(schema_blocked(raw, error_detail(e)))
-                continue
-            problem = semantic_problem(item, self.users)
-            if problem is None:
-                candidates.append(item)
-            else:
-                blocked.append(schema_blocked(item, problem))
         return {"candidates": candidates, "blocked": blocked}
 
-    def after_parse(self, state):
-        return "match" if state["kind"] == "meeting" else "check"
-
     def match(self, state):
-        """For each candidate without issue_id, compare its title with every issue by difflib.SequenceMatcher ratio.
-        A best match at or above MATCH_THRESHOLD in the caller's scope becomes an update of that issue; one outside
-        the scope is blocked 不在你的範圍 without naming the issue. With no match a model create stays a create and a
-        model update is blocked 找不到對應的工單. Returns {"candidates": [...], "blocked": [...]}."""
+        """resolve_item for every candidate against all issues, the caller's scope and the roster.
+        Returns {"candidates": [resolved item dicts], "blocked": [...]}."""
         scope_ids = {i["issue_id"] for i in self.store.in_scope(state["sub"])}
         issues = self.store.all()
         candidates, blocked = [], list(state["blocked"])
         for item in state["candidates"]:
-            # Without a title only a create can be here (parse blocks such an update); check blocks it as incomplete.
-            if item["issue_id"] is not None or item["title"] is None:
-                candidates.append(item)
-                continue
-            issue = best_match(item["title"], issues, scope_ids)
-            if issue is None and item["action"] == "create":
-                candidates.append(item)
-            elif issue is None:
-                blocked.append(Blocked(issue_id=None, source=item["source"], reason=NO_MATCH).model_dump())
-            elif issue["issue_id"] in scope_ids:
-                candidates.append({**item, "action": "update", "issue_id": issue["issue_id"]})
-            else:
-                blocked.append(Blocked(issue_id=None, source=item["source"], reason=OUT_OF_SCOPE).model_dump())
+            outcome, value = resolve_item(item, state["kind"], issues, scope_ids, self.users)
+            (candidates if outcome == "candidate" else blocked).append(value)
         return {"candidates": candidates, "blocked": blocked}
 
     def check(self, state):
-        """Build the Proposal: updates of issues outside the caller's scope (or that do not exist) go to blocked with
-        reason 不在你的範圍 and the source sentence; an update with no field to change is blocked 沒有要改的欄位, and a
-        later update of an issue already on the card is blocked 與第 N 筆是同一張工單 (N the earlier line's index). The
-        rest become CardItems numbered from 0, an update's fields being the issue's current values overlaid with the
-        proposed ones. Returns {"proposal": dict, "status": "open"}."""
+        """Build the Proposal from the resolved candidates. An update whose issue left the caller's scope since match
+        is blocked OUT_OF_SCOPE; an update with no field to change is blocked 沒有要改的欄位, and a later update of an
+        issue already on the card is blocked 與第 N 筆是同一張工單 (N the earlier line's index). The rest become
+        CardItems numbered from 0, an update's fields being the issue's current values overlaid with the proposed
+        ones; an assignee name matching several people overlays None. Returns {"proposal": dict, "status": "open"}."""
         scope = {i["issue_id"]: i for i in self.store.in_scope(state["sub"])}
         items, blocked = [], list(state["blocked"])
         on_card = {}
         for item in state["candidates"]:
-            if item["action"] == "create" and state["kind"] == "request":
-                blocked.append(Blocked(issue_id=None, source=item["source"], reason=FLOW_B_CREATE).model_dump())
-                continue
+            mapping = {f: item[f] for f in ("issue_ref", "match_method", "match_ratio", "assignee_said",
+                                            "assignee_candidates", "note")}
             if item["action"] == "create":
-                problem = create_problem(item)
-                if problem is not None:
-                    blocked.append(schema_blocked(item, problem))
-                    continue
                 items.append(CardItem(index=len(items), action="create", issue_id=None, version=None, before=None,
                                       fields=Fields(title=item["title"], assignee=item["assignee"],
-                                                    status=item["status"]),
-                                      source=item["source"]))
-                continue
-            if item["issue_id"] is None:
-                # Only flow B gets here: it names no issue and has no title match step to find one.
-                blocked.append(schema_blocked(item, "update 需要 issue_id"))
+                                                        status=item["status"]),
+                                      source=item["source"], **mapping))
                 continue
             current = scope.get(item["issue_id"])
             if current is None:
-                # A nonexistent issue reads the same as someone else's, so existence is not revealed.
-                blocked.append(Blocked(issue_id=item["issue_id"], source=item["source"],
-                                       reason=OUT_OF_SCOPE).model_dump())
+                blocked.append(Blocked(issue_id=None, source=item["source"], reason=OUT_OF_SCOPE).model_dump())
                 continue
             before = {f: current[f] for f in ("title", "assignee", "status")}
-            proposed = {f: item[f] for f in before if item[f] is not None}
+            proposed = {f: item[f] for f in ("title", "status") if item[f] is not None}
+            if item["assignee_said"] is not None:
+                proposed["assignee"] = item["assignee"]
             if not proposed:
                 blocked.append(Blocked(issue_id=item["issue_id"], source=item["source"],
                                        reason=NOTHING_TO_CHANGE).model_dump())
@@ -220,7 +228,7 @@ class TaskManager:
             on_card[item["issue_id"]] = len(items)
             items.append(CardItem(index=len(items), action="update", issue_id=item["issue_id"],
                                   version=current["version"], before=Fields(**before),
-                                  fields=Fields(**{**before, **proposed}), source=item["source"]))
+                                  fields=Fields(**{**before, **proposed}), source=item["source"], **mapping))
         proposal = Proposal(kind=state["kind"], items=items, blocked=[Blocked(**b) for b in blocked])
         return {"proposal": proposal.model_dump(), "status": "open"}
 

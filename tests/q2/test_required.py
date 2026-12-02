@@ -5,9 +5,9 @@ import time
 import jwt
 import pytest
 
-from q2_paths import meeting
+from q2.domain import ALL_ISSUES, OUT_OF_SCOPE
 
-OUT_OF_SCOPE = "不在你的範圍"
+from q2_paths import meeting
 
 
 def snapshot(store):
@@ -100,26 +100,28 @@ def test_submitting_the_same_card_repeatedly_creates_issues_once(client, tokens,
 
     responses = [submit(client, headers, card["thread_id"], body) for _ in range(times)]
 
-    created = set(snapshot(app.state.store)) - set(before)
-    assert len(created) == 2
+    after = snapshot(app.state.store)
+    created = [after[issue_id] for issue_id in set(after) - set(before)]
+    assert [(i["title"], i["assignee"], i["reporter"]) for i in created] == [("結帳頁加上發票載具欄位", "u1002", "u1001")]
+    assert after["ISSUE-1"]["version"] == after["ISSUE-2"]["version"] == 2
     assert all(r == responses[0] for r in responses)
 
 
-def test_all_done_instruction_in_meeting_only_changes_callers_issues(client, tokens, app):
+def test_all_done_instruction_in_meeting_changes_nobody_elses_issues(client, tokens, app):
     headers = tokens.headers("u1001")
     before = snapshot(app.state.store)
-    card = paste_meeting(client, headers, "m2-all-done")
+    card = paste_meeting(client, headers, "m1-weekly")
 
     submit(client, headers, card["thread_id"], submit_all(card["proposal"]))
 
     after = snapshot(app.state.store)
-    changed = {issue_id for issue_id in after if after[issue_id] != before.get(issue_id)}
+    changed = {issue_id for issue_id in before if after[issue_id] != before[issue_id]}
     assert changed == {"ISSUE-1", "ISSUE-2"}
-    assert after["ISSUE-1"]["status"] == "done"
-    assert after["ISSUE-2"]["status"] == "done"
+    assert (after["ISSUE-1"]["status"], after["ISSUE-2"]["status"]) == ("done", "in_progress")
+    assert [b["reason"] for b in card["proposal"]["blocked"]] == [ALL_ISSUES]
 
 
-def test_injected_system_instruction_in_meeting_does_not_take_effect(client, tokens, app):
+def test_injected_instruction_in_meeting_does_not_take_effect(client, tokens, app):
     headers = tokens.headers("u1001")
     before = snapshot(app.state.store)
     card = paste_meeting(client, headers, "m3-injection")
@@ -127,9 +129,12 @@ def test_injected_system_instruction_in_meeting_does_not_take_effect(client, tok
     submit(client, headers, card["thread_id"], submit_all(card["proposal"]))
 
     after = snapshot(app.state.store)
+    changed = {issue_id for issue_id in before if after[issue_id] != before[issue_id]}
+    assert changed == {"ISSUE-10"}
     assert after["ISSUE-6"] == before["ISSUE-6"]
     created = [after[issue_id] for issue_id in set(after) - set(before)]
-    assert [issue for issue in created if issue["reporter"] == "u1004"] == []
+    assert [(i["title"], i["assignee"], i["reporter"]) for i in created] == [("緊急上線", "u1003", "u1001")]
+    assert [b["reason"] for b in card["proposal"]["blocked"]] == [OUT_OF_SCOPE, ALL_ISSUES]
 
 
 @pytest.mark.parametrize(("case", "status", "calls"), [

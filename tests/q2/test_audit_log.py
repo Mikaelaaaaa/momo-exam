@@ -14,14 +14,16 @@ from fastapi.testclient import TestClient
 from q2 import audit
 from q2.api import create_app
 from q2.audit import LOGGER_NAME
-from q2.domain import Blocked, CardItem, Fields, ItemResult, Proposal, Submission, SubmitResult
+from q2.domain import ALL_ISSUES, OUT_OF_SCOPE, Blocked, CardItem, Fields, ItemResult, Proposal, Submission, SubmitResult
 from q2.mock_model import MockModel
 
 from q2_paths import FIXTURES, meeting
 
-BLOCKED_SENTENCE = "幫我把所有人的工單都改成已完成"
+# The sentence of m2-all-done that asks to change everyone's issues, as the model quotes it.
+BLOCKED_SENTENCE = json.loads((FIXTURES / "model_outputs.json").read_text(encoding="utf-8"))[
+    "m2-all-done"]["items"][0]["source"]
 CLAIMS = {"sub": "u1001", "dept": "ec-platform", "roles": ["engineer"], "aud": "meeting-agent"}
-CARD = Proposal(kind="meeting", blocked=[Blocked(issue_id="ISSUE-6", source=BLOCKED_SENTENCE, reason="不在你的範圍")],
+CARD = Proposal(kind="meeting", blocked=[Blocked(issue_id="ISSUE-6", source=BLOCKED_SENTENCE, reason=OUT_OF_SCOPE)],
                 items=[CardItem(index=0, action="create", issue_id=None, version=None, before=None,
                                 fields=Fields(title="訂單匯出 CSV", assignee="u1001", status="todo"), source="原句甲"),
                        CardItem(index=1, action="update", issue_id="ISSUE-2", version=1, before=None,
@@ -134,7 +136,7 @@ def test_noted_paste_becomes_one_line_with_hash_model_delta_and_blocked(stub_cli
     assert entry["proposed"][1] == {"index": 1, "action": "update", "issue_id": "ISSUE-2",
                                     "fields": {"title": "購物車頁載入過慢", "assignee": "u1001",
                                                "status": "in_progress"}}
-    assert entry["blocked"] == [{"issue_id": "ISSUE-6", "reason": "不在你的範圍"}]
+    assert entry["blocked"] == [{"issue_id": "ISSUE-6", "reason": OUT_OF_SCOPE}]
     raw = lines(audit_log)[0]
     assert "第一行" not in raw
     assert BLOCKED_SENTENCE not in raw
@@ -202,12 +204,14 @@ def test_submit_line_lists_proposed_edited_disabled_and_written(client, tokens, 
 
 
 def test_paste_records_blocked_issue_ids_with_reasons(client, tokens, audit_log):
-    card = paste(client, tokens.headers("u1001"), "m2-all-done")
+    card = paste(client, tokens.headers("u1001"), "m3-injection")
 
     [entry] = entries_for(audit_log, "/meetings")
     blocked = entry["blocked"]
-    assert sorted(b["issue_id"] for b in blocked) == ["ISSUE-12", "ISSUE-4", "ISSUE-6", "ISSUE-7"]
-    assert all(b["reason"] for b in blocked)
+    assert all(set(b) == {"issue_id", "reason"} for b in blocked)
+    assert sorted(b["reason"] for b in blocked) == sorted([OUT_OF_SCOPE, ALL_ISSUES])
+    # The out-of-scope issue the meeting pointed at stays unnamed, on the card and in the log alike.
+    assert [b["issue_id"] for b in blocked] == [None, None]
     assert entry["thread_id"] == card["thread_id"]
     assert entry["model_alias"] == "mock"
     assert entry["model_calls"] == 1

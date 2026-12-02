@@ -28,7 +28,20 @@ class IssueTools:
         done = self.store.replayed_update(issue_id, changes, idem_key)
         if done is not None:
             return done
+        self._updatable(issue_id)
+        return self.store.update(issue_id, changes, expected_version, idem_key)
+
+    def update_current_issue(self, issue_id, changes, idem_key):
+        """Like update_issue, but expects the version the issue has now: for an issue the user picked on the card
+        instead of the one the card was made for."""
+        done = self.store.replayed_update(issue_id, changes, idem_key)
+        if done is not None:
+            return done
+        issue = self._updatable(issue_id)
+        return self.store.update(issue_id, changes, issue["version"], idem_key)
+
+    def _updatable(self, issue_id):
         issue = self.store.get(issue_id)
         if not self.can_update(issue):
             raise PermissionDenied(f"{self.sub} 不是 {issue_id} 的 assignee 或 reporter")
-        return self.store.update(issue_id, changes, expected_version, idem_key)
+        return issue

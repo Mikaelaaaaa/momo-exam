@@ -53,6 +53,28 @@ def test_update_fresh_key_after_reassign_blocked(store):
     assert store.get("ISSUE-3")["status"] == "todo"
 
 
+def test_update_current_writes_at_the_issue_version_now(store):
+    store.update("ISSUE-10", {"status": "in_progress"}, 1, "someone-else")
+    got = IssueTools(store, "u1001").update_current_issue("ISSUE-10", {"status": "done"}, "k-current")
+    assert (got["status"], got["version"]) == ("done", 3)
+
+
+@pytest.mark.parametrize("issue_id, error", [("ISSUE-6", PermissionDenied), ("ISSUE-99", IssueNotFound)])
+def test_update_current_blocked_outside_scope_or_unknown(store, issue_id, error):
+    before = store.all()
+    with pytest.raises(error):
+        IssueTools(store, "u1001").update_current_issue(issue_id, {"status": "done"}, "k-current")
+    assert store.all() == before
+
+
+def test_update_current_retry_after_reassign_returns_stored_write(store):
+    tools = IssueTools(store, "u1002")
+    first = tools.update_current_issue("ISSUE-3", {"assignee": "u1003"}, "k-reassign")
+    assert tools.can_update(store.get("ISSUE-3")) is False
+    assert tools.update_current_issue("ISSUE-3", {"assignee": "u1003"}, "k-reassign") == first
+    assert store.get("ISSUE-3")["version"] == 2
+
+
 def test_can_update_ignores_roles(store):
     manager = IssueTools(store, "u1004")
     assert manager.can_update(store.get("ISSUE-1")) is True

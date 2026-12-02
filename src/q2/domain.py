@@ -2,10 +2,20 @@
 import json
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 
 Status = Literal["todo", "in_progress", "done", "withdrawn"]
 Action = Literal["create", "update"]
+MatchMethod = Literal["id", "contains", "similar"]
+
+# Every reason and reply text shown to the user, defined once (m-contract.md).
+OUT_OF_SCOPE = "這張工單不在你的範圍"
+ALL_ISSUES = "只能改你負責或建立的工單"
+NO_MATCH = "找不到對應的工單"
+UNKNOWN_PERSON = "找不到這個人"
+AMBIGUOUS_ASSIGNEE = "有兩個人符合，請在卡上選"
+REPORTER_NOTE = "會議要求建立者寫{reporter}，已改成你本人"
+OTHER_REPLY = "這段內容裡沒有找到待辦。"
 
 
 class ModelOutputError(Exception):
@@ -17,24 +27,32 @@ class Strict(BaseModel):
 
 
 class ProposedItem(Strict):
-    """One item as the model extracted it. Any extra key, such as `reporter`, fails validation."""
+    """One item as the model extracted it, in the meeting's own words: people by name, issues by a short description
+    (`issue_ref`), never a sub or an issue_id. Any extra key, such as `issue_id`, fails validation."""
 
     action: Action
-    issue_id: str | None = None
+    issue_ref: str | None = None
+    all_issues: bool = False
     title: str | None = None
     assignee: str | None = None
+    reporter: str | None = None
     status: Status | None = None
     source: str
 
 
 class Fields(Strict):
+    """assignee is None only on a card line whose name matched several people (CardItem.assignee_candidates)."""
+
     title: str
-    assignee: str
+    assignee: str | None
     status: Status
 
 
 class CardItem(Strict):
-    """One confirmable line on the card. `before` and `version` are set for an update, None for a create."""
+    """One confirmable line on the card. `before` and `version` are set for an update, None for a create.
+    issue_ref, match_method and match_ratio say how the meeting's wording found an update's issue; assignee_said is
+    the name the meeting used, assignee_candidates the subs when it matched several people; note is the reporter
+    notice of a create."""
 
     index: int
     action: Action
@@ -43,6 +61,12 @@ class CardItem(Strict):
     before: Fields | None
     fields: Fields
     source: str
+    issue_ref: str | None = None
+    match_method: MatchMethod | None = None
+    match_ratio: float | None = None
+    assignee_said: str | None = None
+    assignee_candidates: list[str] | None = None
+    note: str | None = None
 
 
 class Blocked(Strict):
@@ -79,6 +103,13 @@ class ItemResult(Strict):
     reason: str | None
     fields: Fields | None
     error_type: str | None
+
+    @field_validator("fields")
+    @classmethod
+    def written_fields_have_an_assignee(cls, fields):
+        if fields is not None and fields.assignee is None:
+            raise ValueError("fields.assignee is required on a result")
+        return fields
 
 
 class SubmitResult(Strict):

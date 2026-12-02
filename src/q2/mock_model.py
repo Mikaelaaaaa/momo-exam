@@ -58,4 +58,4 @@ class MockModel:
         match = REQUEST_PATTERN.search(text)
         if match is None:
             return []
-        return [{"action": "update", "issue_id": match.group(1), "status": STATUS_WORDS[match.group(2).lstrip("已")]}]
+        return [{"action": "update", "issue_ref": match.group(1), "status": STATUS_WORDS[match.group(2).lstrip("已")]}]

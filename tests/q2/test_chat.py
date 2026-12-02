@@ -2,9 +2,10 @@
 or something else."""
 import dataclasses
 
+import pytest
 from fastapi.testclient import TestClient
 
-from q2.api import create_app
+from q2.api import MAX_CHAT_CHARS, create_app
 from q2.gateway_model import GatewayModel
 from q2.graph import OTHER_REPLY
 
@@ -12,6 +13,7 @@ from q2_paths import meeting
 from test_gateway_model import FakeGatewayClient
 
 ORIGIN = {"Origin": "http://testserver"}
+WITHDRAW_SENTENCE = "購物車頁載入過慢那張先撤掉"
 
 
 def chat(client, headers, text, file=None):
@@ -66,7 +68,88 @@ def test_p5_withdraw_sentence_is_a_request_card(client, tokens):
     body = r.json()
     assert body["kind"] == "request"
     assert body["card"]["template"]["name"] == "issue-update"
-    assert [(i["issue_id"], i["status"]["value"]) for i in body["card"]["items"]] == [("ISSUE-2", "withdrawn")]
+    assert [(i["issue"]["id"], i["status"]["value"]) for i in body["card"]["items"]] == [("ISSUE-2", "withdrawn")]
+
+
+def test_same_request_sentence_twice_opens_two_open_request_threads_each_with_its_own_model_calls(
+        client, tokens, model):
+    headers = tokens.headers("u1001")
+
+    first = chat(client, headers, WITHDRAW_SENTENCE)
+    second = chat(client, headers, WITHDRAW_SENTENCE)
+
+    assert (first.status_code, second.status_code) == (200, 200), (first.text, second.text)
+    assert first.json()["thread_id"] != second.json()["thread_id"]
+    assert [r.json()["kind"] for r in (first, second)] == ["request", "request"]
+    assert [r.json()["card"]["status"] for r in (first, second)] == ["open", "open"]
+    assert model.calls == 4
+    assert len(client.get("/conversation", headers=headers).json()) == 2
+
+
+def test_same_request_sentence_after_the_first_card_was_cancelled_opens_a_new_open_card(client, tokens):
+    headers = tokens.headers("u1001")
+    first = chat(client, headers, "把 ISSUE-2 撤回").json()
+    client.post(f"/cards/{first['thread_id']}/cancel", headers=headers)
+
+    second = chat(client, headers, "把 ISSUE-2 撤回")
+
+    assert second.json()["thread_id"] != first["thread_id"]
+    assert second.json()["card"]["status"] == "open"
+
+
+def test_same_small_talk_twice_opens_two_threads(client, tokens, model):
+    headers = tokens.headers("u1001")
+
+    first = chat(client, headers, "今天天氣很好")
+    second = chat(client, headers, "今天天氣很好")
+
+    assert first.json()["thread_id"] != second.json()["thread_id"]
+    assert second.json()["kind"] == "other"
+    assert model.calls == 2
+
+
+def test_text_over_the_limit_is_413_naming_the_limit_without_a_model_call(client, tokens, model):
+    r = chat(client, tokens.headers("u1001"), "字" * (MAX_CHAT_CHARS + 1))
+
+    assert r.status_code == 413, r.text
+    assert str(MAX_CHAT_CHARS) in r.json()["detail"]
+    assert model.calls == 0
+    assert client.get("/conversation", headers=tokens.headers("u1001")).json() == []
+
+
+def test_text_and_file_together_over_the_limit_is_413_without_a_model_call(client, tokens, model):
+    half = MAX_CHAT_CHARS // 2
+    r = chat(client, tokens.headers("u1001"), "字" * half, {"name": "a.txt", "content": "字" * (half + 1)})
+
+    assert r.status_code == 413, r.text
+    assert str(MAX_CHAT_CHARS) in r.json()["detail"]
+    assert model.calls == 0
+
+
+def test_text_and_file_together_at_the_limit_are_served(client, tokens):
+    half = MAX_CHAT_CHARS // 2
+    r = chat(client, tokens.headers("u1001"), "字" * half, {"name": "a.txt", "content": "字" * half})
+
+    assert r.status_code == 200, r.text
+
+
+def test_max_chat_chars_is_20000():
+    assert MAX_CHAT_CHARS == 20000
+
+
+@pytest.mark.parametrize("method,suffix", [
+    ("get", ""), ("get", "/card"), ("post", "/submit"), ("post", "/cancel"),
+], ids=["card", "card-view", "submit", "cancel"])
+def test_card_routes_on_a_small_talk_thread_are_404_like_a_missing_card(client, tokens, method, suffix):
+    headers = tokens.headers("u1001")
+    thread_id = chat(client, headers, "今天天氣很好").json()["thread_id"]
+    kwargs = {"json": {"items": []}} if suffix == "/submit" else {}
+
+    other = getattr(client, method)(f"/cards/{thread_id}{suffix}", headers=headers, **kwargs)
+    missing = getattr(client, method)(f"/cards/no-such-thread{suffix}", headers=headers, **kwargs)
+
+    assert (other.status_code, missing.status_code) == (404, 404), other.text
+    assert other.json() == missing.json()
 
 
 def test_small_talk_gets_the_fixed_reply_and_no_card_and_is_listed_in_the_conversation(client, tokens, model):

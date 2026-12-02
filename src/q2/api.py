@@ -31,6 +31,7 @@ from q2.tools import IssueTools
 
 SEED = Path(__file__).resolve().parent / "seed"
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+MAX_CHAT_CHARS = 20000
 
 # shortcut: one lock per (sub, content sha256) kept for the process lifetime, fine for a single pod's paste volume;
 # evict released locks if pastes ever number in the millions.
@@ -170,11 +171,21 @@ def current_claims(request: Request):
 
 
 def owned_card(request, thread_id, claims):
-    """TaskManager.card of a thread the caller owns. 404 with one body whether the thread is missing or foreign."""
+    """TaskManager.card of a thread the caller owns. 404 with one body whether the thread is missing, foreign, or a
+    kind "other" thread, which has no card."""
     if request.app.state.index.owner(thread_id) != claims["sub"]:
         raise HTTPException(404, "card not found")
     audit.note(request, thread_id=thread_id)
-    return request.app.state.tm.card(thread_id)
+    card = request.app.state.tm.card(thread_id)
+    if card["kind"] == "other":
+        raise HTTPException(404, "card not found")
+    return card
+
+
+def within_limit(chars):
+    """413 naming MAX_CHAT_CHARS when the user sent more characters than that, before any model call."""
+    if chars > MAX_CHAT_CHARS:
+        raise HTTPException(413, f"內容超過上限 {MAX_CHAT_CHARS} 字（收到 {chars} 字）")
 
 
 router = APIRouter()
@@ -210,7 +221,8 @@ def propose_or_502(request, step, *args):
 def post_meeting(body: TextBody, request: Request, claims: dict = Depends(current_claims)):
     """Flow A. 201 {thread_id, proposal} for new content; 200 with the earlier thread_id and no model call when the
     same user pasted the same content (paste_hash) before, also while the first paste is still running.
-    502 with no card when the model output is unusable or the gateway call fails."""
+    413 over MAX_CHAT_CHARS; 502 with no card when the model output is unusable or the gateway call fails."""
+    within_limit(len(body.text))
     audit.note(request, meeting_text=body.text)
     content_hash = paste_hash(body.text)
     index, tm = request.app.state.index, request.app.state.tm
@@ -230,7 +242,9 @@ def post_meeting(body: TextBody, request: Request, claims: dict = Depends(curren
 
 @router.post("/requests")
 def post_request(body: TextBody, request: Request, claims: dict = Depends(current_claims)):
-    """Flow B. 200 {thread_id, proposal}; 502 with no card when the model output is unusable."""
+    """Flow B. 200 {thread_id, proposal}; 413 over MAX_CHAT_CHARS; 502 with no card when the model output is
+    unusable."""
+    within_limit(len(body.text))
     thread_id = str(uuid.uuid4())
     proposal = propose_or_502(request, request.app.state.tm.propose, thread_id, claims["sub"], "request", body.text)
     request.app.state.index.add(thread_id, claims["sub"], "request",
@@ -259,13 +273,17 @@ def post_chat(body: ChatBody, request: Request, claims: dict = Depends(current_c
     """One entry for everything the user sends. The graph's first node classifies the text (chat_text) as meeting,
     request or other. meeting and request: {thread_id, kind, card}, 201 for a new meeting, 200 with the earlier thread
     and no model call when the same user sent the same meeting (paste_hash) before, 200 for a request. other: 200
-    {thread_id, kind: "other", reply, card: null}. 502 with no thread when the model output is unusable."""
+    {thread_id, kind: "other", reply, card: null}. Only meetings are deduplicated: a request or other message sent
+    again gets a new thread. 413 when text and file content together exceed MAX_CHAT_CHARS. 502 with no thread when
+    the model output is unusable."""
     audit.note(request, has_file=body.file is not None)
+    within_limit(len(body.text) + (0 if body.file is None else len(body.file.content)))
     text = chat_text(body)
     audit.note(request, meeting_text=text)
     content_hash = paste_hash(text)
     index, tm = request.app.state.index, request.app.state.tm
     with paste_lock(claims["sub"], content_hash):
+        # find matches meeting threads only, so a request or other message always reaches the model again.
         thread_id = index.find(claims["sub"], content_hash)
         if thread_id is not None:
             code = 200
@@ -281,7 +299,8 @@ def post_chat(body: ChatBody, request: Request, claims: dict = Depends(current_c
                             status_code=code)
     audit.note(request, proposal=Proposal.model_validate(card["proposal"]))
     return JSONResponse({"thread_id": thread_id, "kind": card["kind"],
-                         "card": render(thread_id, card, request.app.state.settings.users)}, status_code=code)
+                         "card": render(thread_id, card, request.app.state.settings.users,
+                                        request.app.state.store.all())}, status_code=code)
 
 
 @router.get("/cards")
@@ -302,8 +321,9 @@ def get_card(thread_id: str, request: Request, claims: dict = Depends(current_cl
 
 @router.get("/cards/{thread_id}/card")
 def get_card_view(thread_id: str, request: Request, claims: dict = Depends(current_claims)):
-    """The rendered card for the front end: cards.render(thread_id, TaskManager.card(thread_id), users)."""
-    return render(thread_id, owned_card(request, thread_id, claims), request.app.state.settings.users)
+    """The rendered card for the front end: cards.render(thread_id, TaskManager.card(thread_id), users, issues)."""
+    return render(thread_id, owned_card(request, thread_id, claims), request.app.state.settings.users,
+                  request.app.state.store.all())
 
 
 @router.post("/cards/{thread_id}/submit")
@@ -335,19 +355,22 @@ def conversation(request: Request, claims: dict = Depends(current_claims)):
     """The caller's threads, oldest first: [{thread_id, kind, text, reply, card}], text being what the user sent, reply
     the answer to a kind "other" message (else null) and card cards.render of the thread's current state (null for
     kind "other")."""
-    tm, users = request.app.state.tm, request.app.state.settings.users
+    tm, users, issues = request.app.state.tm, request.app.state.settings.users, request.app.state.store.all()
     entries = []
     for c in reversed(request.app.state.index.mine(claims["sub"])):
         card = tm.card(c["thread_id"])
-        rendered = None if c["kind"] == "other" else render(c["thread_id"], card, users)
+        rendered = None if c["kind"] == "other" else render(c["thread_id"], card, users, issues)
         entries.append({**c, "text": card["text"], "reply": card["reply"], "card": rendered})
     return entries
 
 
 @router.get("/issues/mine")
 def my_issues(request: Request, q: str = "", claims: dict = Depends(current_claims)):
-    """P6: IssueTools.search_my_issues(q)."""
-    return IssueTools(request.app.state.store, claims["sub"]).search_my_issues(q)
+    """P6: IssueTools.search_my_issues(q), each issue with assignee_name and reporter_name from the roster. A sub
+    missing from the roster raises KeyError."""
+    users = request.app.state.settings.users
+    return [{**i, "assignee_name": users[i["assignee"]]["name"], "reporter_name": users[i["reporter"]]["name"]}
+            for i in IssueTools(request.app.state.store, claims["sub"]).search_my_issues(q)]
 
 
 @router.get("/healthz")

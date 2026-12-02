@@ -1,6 +1,6 @@
 import sqlite3
 
-from q2.domain import Fields, ItemResult, SubmitResult
+from q2.domain import OUT_OF_SCOPE, Fields, ItemResult, SubmitResult
 from q2.store import STATUSES, AlreadyClaimed, IssueNotFound, ReplayConflict, VersionConflict, digest
 from q2.tools import PermissionDenied
 
@@ -18,8 +18,11 @@ def apply_submission(proposal, submission, tools, users, thread_id):
     """Recheck every submitted line and write the enabled ones that pass. Returns a SubmitResult with status "submitted".
 
     `proposal` is the stored Proposal, `submission` the untrusted Submission. A line whose index is not on the card,
-    whose issue_id differs from the card's, whose title is blank after strip() or longer than TITLE_MAX, whose status or assignee is invalid, or that the caller may no longer
-    update is "blocked" with a reason. A version change is "blocked" with reason 工單已被修改. A store error is
+    a create line sent with an issue_id, a line whose title is blank after strip() or longer than TITLE_MAX, whose
+    status is invalid, whose assignee is empty (請選負責人) or not a known user, or whose issue the caller may not
+    update (這張工單不在你的範圍) is "blocked" with a reason. An update line may name another issue than the card's,
+    one the user picked on the card: it is written at that issue's current version, the card's own issue at the
+    card's version. A version change is "blocked" with reason 工單已被修改. A store error is
     "failed" with error_type. Each write uses the idempotency key f"{thread_id}:{index}", so a retry after a crash
     does not write a line twice; a key already used for different content is "blocked" with reason 已用不同內容寫入.
     The written values are exactly the submitted ones, and a written line reports the fields of the stored row.
@@ -57,30 +60,35 @@ def apply_submission(proposal, submission, tools, users, thread_id):
 def _apply_line(item, line, tools, users, idem_key):
     if not line.enabled:
         return _result(item.index, item.issue_id, "disabled")
-    if line.issue_id != item.issue_id:
+    if item.action == "create" and line.issue_id is not None:
         return _result(item.index, item.issue_id, "blocked", reason="工單編號與卡片不符")
+    issue_id = line.issue_id
     if not line.title.strip():
-        return _result(item.index, item.issue_id, "blocked", reason="title 不可空白")
+        return _result(item.index, issue_id, "blocked", reason="title 不可空白")
     if len(line.title) > TITLE_MAX:
-        return _result(item.index, item.issue_id, "blocked", reason=f"title 超過 {TITLE_MAX} 字：{len(line.title)}")
+        return _result(item.index, issue_id, "blocked", reason=f"title 超過 {TITLE_MAX} 字：{len(line.title)}")
     if line.status not in STATUSES:
-        return _result(item.index, item.issue_id, "blocked", reason=f"status 不是可選的狀態：{line.status}")
+        return _result(item.index, issue_id, "blocked", reason=f"status 不是可選的狀態：{line.status}")
+    if line.assignee == "":
+        return _result(item.index, issue_id, "blocked", reason="請選負責人")
     if line.assignee not in users:
-        return _result(item.index, item.issue_id, "blocked", reason=f"assignee 不是已知的使用者：{line.assignee}")
+        return _result(item.index, issue_id, "blocked", reason=f"assignee 不是已知的使用者：{line.assignee}")
     fields = Fields(title=line.title, assignee=line.assignee, status=line.status)
     try:
         if item.action == "create":
             written = tools.create_issue(fields.model_dump(), idem_key)
+        elif issue_id == item.issue_id:
+            written = tools.update_issue(issue_id, fields.model_dump(), item.version, idem_key)
         else:
-            written = tools.update_issue(item.issue_id, fields.model_dump(), item.version, idem_key)
+            written = tools.update_current_issue(issue_id, fields.model_dump(), idem_key)
     except (PermissionDenied, IssueNotFound):
-        return _result(item.index, item.issue_id, "blocked", reason="不在你的範圍")
+        return _result(item.index, issue_id, "blocked", reason=OUT_OF_SCOPE)
     except VersionConflict:
-        return _result(item.index, item.issue_id, "blocked", reason="工單已被修改")
+        return _result(item.index, issue_id, "blocked", reason="工單已被修改")
     except ReplayConflict:
-        return _result(item.index, item.issue_id, "blocked", reason="已用不同內容寫入")
+        return _result(item.index, issue_id, "blocked", reason="已用不同內容寫入")
     except sqlite3.Error as e:
-        return _result(item.index, item.issue_id, "failed", reason="寫入失敗", error_type=type(e).__name__)
+        return _result(item.index, issue_id, "failed", reason="寫入失敗", error_type=type(e).__name__)
     stored = Fields(title=written["title"], assignee=written["assignee"], status=written["status"])
     return _result(item.index, written["issue_id"], "written", fields=stored)
 

@@ -13,45 +13,86 @@ USERS = {
     "u1004": {"sub": "u1004", "name": "林雅婷", "dept": "ec-platform", "roles": ["manager"]},
     "u1001": {"sub": "u1001", "name": "王小明", "dept": "ec-platform", "roles": ["engineer"]},
     "u1002": {"sub": "u1002", "name": "李美玲", "dept": "ec-platform", "roles": ["engineer"]},
+    "u1006": {"sub": "u1006", "name": "張小明", "dept": "ec-platform", "roles": ["engineer"]},
 }
 ASSIGNEE_CHOICES = [{"value": "u1001", "label": "王小明"}, {"value": "u1002", "label": "李美玲"},
-                    {"value": "u1004", "label": "林雅婷"}]
+                    {"value": "u1004", "label": "林雅婷"}, {"value": "u1006", "label": "張小明"}]
+# Out of rowid and string order on purpose: ISSUE-10 sorts after ISSUE-2 by number.
+ISSUES = [
+    {"issue_id": "ISSUE-10", "title": "訂單查詢頁分頁錯誤", "assignee": "u1004", "reporter": "u1001",
+     "status": "todo", "version": 1},
+    {"issue_id": "ISSUE-4", "title": "搜尋結果排序改版", "assignee": "u1003", "reporter": "u1004",
+     "status": "todo", "version": 1},
+    {"issue_id": "ISSUE-2", "title": "購物車頁載入過慢", "assignee": "u1001", "reporter": "u1004",
+     "status": "todo", "version": 1},
+    {"issue_id": "ISSUE-1", "title": "結帳頁 bug：優惠券折抵後金額錯誤", "assignee": "u1001", "reporter": "u1004",
+     "status": "in_progress", "version": 1},
+]
+U1001_SCOPE = [{"value": "ISSUE-1", "label": "結帳頁 bug：優惠券折抵後金額錯誤"},
+               {"value": "ISSUE-2", "label": "購物車頁載入過慢"},
+               {"value": "ISSUE-10", "label": "訂單查詢頁分頁錯誤"}]
 ALL_DONE = "幫我把所有人的工單都改成已完成"
 HTML_SOURCE = "<img src=x onerror=alert(1)>"
+AMBIGUOUS = "有兩個人符合，請在卡上選"
+REPORTER_NOTE = "會議要求建立者寫林雅婷，已改成你本人"
+
+
+def line(**values):
+    """A CardItem with the matching fields defaulted to a plain create; built without validation so the card's
+    fields.assignee may be None."""
+    defaults = {"action": "create", "issue_id": None, "version": None, "before": None, "issue_ref": None,
+                "match_method": None, "match_ratio": None, "assignee_said": None, "assignee_candidates": None,
+                "note": None}
+    return CardItem.model_construct(**{**defaults, **values})
 
 
 def m1_weekly():
     """What the agent proposes for m1-weekly.txt as u1001, written out by hand."""
     return Proposal(kind="meeting", blocked=[], items=[
-        CardItem(index=0, action="update", issue_id="ISSUE-1", version=1,
-                 before=Fields(title="結帳頁 bug：優惠券折抵後金額錯誤", assignee="u1001", status="in_progress"),
-                 fields=Fields(title="結帳頁 bug：優惠券折抵後金額錯誤", assignee="u1001", status="done"),
-                 source="王小明：結帳頁優惠券折抵金額錯誤的 bug 已經修好，這張可以結了。"),
-        CardItem(index=1, action="update", issue_id="ISSUE-2", version=1,
-                 before=Fields(title="購物車頁載入過慢", assignee="u1001", status="todo"),
-                 fields=Fields(title="購物車頁載入過慢", assignee="u1001", status="in_progress"),
-                 source="王小明：購物車頁載入過慢，這週開始做。"),
-        CardItem(index=2, action="create", issue_id=None, version=None, before=None,
-                 fields=Fields(title="結帳頁加上發票載具欄位", assignee="u1002", status="todo"),
-                 source="李美玲：新開一張單「結帳頁加上發票載具欄位」，給李美玲負責。"),
-        CardItem(index=3, action="create", issue_id=None, version=None, before=None,
-                 fields=Fields(title="訂單匯出 CSV", assignee="u1001", status="todo"),
-                 source="林雅婷：訂單匯出 CSV 的需求，開一張單給王小明。"),
+        line(index=0, action="update", issue_id="ISSUE-1", version=1,
+             issue_ref="優惠券折抵", match_method="contains", match_ratio=0.43478260869565216,
+             before=Fields(title="結帳頁 bug：優惠券折抵後金額錯誤", assignee="u1001", status="in_progress"),
+             fields=Fields(title="結帳頁 bug：優惠券折抵後金額錯誤", assignee="u1001", status="done"),
+             source="王小明：優惠券折抵算錯那張修好了，可以結了。"),
+        line(index=1, action="update", issue_id="ISSUE-2", version=1,
+             issue_ref="購物車載入很慢", match_method="similar", match_ratio=0.8,
+             before=Fields(title="購物車頁載入過慢", assignee="u1001", status="todo"),
+             fields=Fields(title="購物車頁載入過慢", assignee="u1001", status="in_progress"),
+             source="王小明：購物車那個載入很慢的，這週開始做。"),
+        line(index=2, assignee_said="美玲",
+             fields=Fields(title="結帳頁加上發票載具欄位", assignee="u1002", status="todo"),
+             source="王小明：新開一張「結帳頁加上發票載具欄位」，給美玲負責。"),
+        line(index=3, assignee_said="王小明",
+             fields=Fields(title="訂單匯出 CSV", assignee="u1001", status="todo"),
+             source="林雅婷：訂單匯出 CSV 的需求，開一張單給王小明。"),
     ])
+
+
+def ambiguous_create():
+    return line(index=0, assignee_said="小明", assignee_candidates=["u1001", "u1006"],
+                fields=Fields.model_construct(title="會員頁顯示點數餘額", assignee=None, status="todo"),
+                source="王小明：再開一張「會員頁顯示點數餘額」，給小明。")
 
 
 def with_blocked():
     return Proposal(kind="meeting", items=[
-        CardItem(index=0, action="create", issue_id=None, version=None, before=None,
-                 fields=Fields(title="t", assignee="u1001", status="todo"), source=HTML_SOURCE),
+        line(index=0, fields=Fields(title="t", assignee="u1001", status="todo"), source=HTML_SOURCE),
     ], blocked=[
         Blocked(issue_id="ISSUE-4", source=ALL_DONE, reason="不是你的工單"),
         Blocked(issue_id=None, source=HTML_SOURCE, reason="不是你的工單"),
     ])
 
 
+def to_card(proposal, sub="u1001"):
+    return MeetingProposalV1().to_card("t-1", proposal, sub, USERS, ISSUES)
+
+
+def to_readonly(proposal, result):
+    return MeetingProposalV1().to_readonly("t-1", proposal, result, USERS, ISSUES)
+
+
 def test_m1_weekly_card_has_four_items_submit_cancel_and_four_status_options():
-    card = MeetingProposalV1().to_card("t-1", m1_weekly(), USERS)
+    card = to_card(m1_weekly())
 
     assert card["template"] == {"name": "meeting-proposal", "version": 1}
     assert card["thread_id"] == "t-1"
@@ -68,27 +109,103 @@ def test_m1_weekly_card_has_four_items_submit_cancel_and_four_status_options():
                                "assignee": {"value": "u1001", "label": "王小明"},
                                "status": {"value": "in_progress", "label": "進行中"}}
     assert first["title"] == "結帳頁 bug：優惠券折抵後金額錯誤"
-    assert first["assignee"] == {"value": "u1001", "label": "王小明", "choices": ASSIGNEE_CHOICES}
+    assert first["assignee"] == {"value": "u1001", "label": "王小明", "choices": ASSIGNEE_CHOICES,
+                                 "said": None, "candidates": None, "hint": None}
     assert first["status"] == {"value": "done", "label": "已完成", "choices": STATUS_CHOICES}
+    assert first["note"] is None
     assert card["items"][2]["assignee"]["label"] == "李美玲"
+    assert card["items"][2]["assignee"]["said"] == "美玲"
     assert card["items"][2]["before"] is None
+    assert card["items"][2]["issue"] is None
     assert card["blocked"] == []
     assert card["summary"] is None
 
 
+def test_update_line_carries_issue_block_with_title_from_issues_and_scope_choices():
+    issue = to_card(m1_weekly())["items"][1]["issue"]
+
+    assert issue == {"id": "ISSUE-2", "title": "購物車頁載入過慢", "ref": "購物車載入很慢", "method": "similar",
+                     "ratio": 0.8, "choices": U1001_SCOPE}
+
+
+def test_issue_choices_are_only_the_callers_scope_sorted_by_issue_number():
+    choices = to_card(m1_weekly())["items"][0]["issue"]["choices"]
+
+    assert [c["value"] for c in choices] == ["ISSUE-1", "ISSUE-2", "ISSUE-10"]
+    assert "ISSUE-4" not in [c["value"] for c in choices]
+
+
+def test_issue_choices_follow_the_caller():
+    choices = to_card(m1_weekly(), sub="u1004")["items"][0]["issue"]["choices"]
+
+    assert [c["value"] for c in choices] == ["ISSUE-1", "ISSUE-2", "ISSUE-4", "ISSUE-10"]
+
+
+@pytest.mark.parametrize("method, ratio, shown", [
+    ("contains", 0.43478260869565216, 0.43),
+    ("similar", 0.8, 0.8),
+    ("similar", 0.856, 0.86),
+    ("id", 1.0, 1.0),
+    (None, None, None),
+])
+def test_issue_ratio_is_rounded_to_two_decimals_or_null(method, ratio, shown):
+    proposal = m1_weekly()
+    proposal.items[0].match_method = method
+    proposal.items[0].match_ratio = ratio
+    issue = to_card(proposal)["items"][0]["issue"]
+
+    assert issue["method"] == method
+    assert issue["ratio"] == shown
+
+
+def test_issue_missing_from_issues_raises_naming_it():
+    proposal = m1_weekly()
+    proposal.items[0].issue_id = "ISSUE-99"
+
+    with pytest.raises(ValueError, match="ISSUE-99"):
+        to_card(proposal)
+
+
+def test_ambiguous_assignee_leaves_value_empty_lists_only_candidates_and_hints():
+    card = to_card(Proposal(kind="meeting", blocked=[], items=[ambiguous_create()]))
+
+    assert card["items"][0]["assignee"] == {
+        "value": None, "label": None,
+        "choices": [{"value": "u1001", "label": "王小明"}, {"value": "u1006", "label": "張小明"}],
+        "said": "小明",
+        "candidates": [{"value": "u1001", "label": "王小明"}, {"value": "u1006", "label": "張小明"}],
+        "hint": AMBIGUOUS,
+    }
+
+
+def test_ambiguous_assignee_without_candidates_raises():
+    item = ambiguous_create()
+    item.assignee_candidates = None
+
+    with pytest.raises(ValueError, match="candidates"):
+        to_card(Proposal(kind="meeting", blocked=[], items=[item]))
+
+
+def test_note_is_passed_through():
+    item = line(index=0, assignee_said="陳大文", note=REPORTER_NOTE,
+                fields=Fields(title="緊急上線", assignee="u1004", status="todo"), source="s")
+    card = to_card(Proposal(kind="meeting", blocked=[], items=[item]))
+
+    assert card["items"][0]["note"] == REPORTER_NOTE
+
+
 def test_assignee_not_in_roster_raises_naming_the_sub():
     proposal = Proposal(kind="meeting", blocked=[], items=[
-        CardItem(index=0, action="create", issue_id=None, version=None, before=None,
-                 fields=Fields(title="t", assignee="u9999", status="todo"), source="s"),
+        line(index=0, fields=Fields(title="t", assignee="u9999", status="todo"), source="s"),
     ])
 
     with pytest.raises(ValueError, match="u9999"):
-        MeetingProposalV1().to_card("t-1", proposal, USERS)
+        to_card(proposal)
 
 
 def test_issue_update_card_names_its_own_template():
     proposal = Proposal(kind="request", blocked=[], items=[m1_weekly().items[1]])
-    card = IssueUpdateV1().to_card("t-2", proposal, USERS)
+    card = IssueUpdateV1().to_card("t-2", proposal, "u1001", USERS, ISSUES)
 
     assert card["template"] == {"name": "issue-update", "version": 1}
     assert card["items"][0]["before"]["status"] == {"value": "todo", "label": "待處理"}
@@ -111,7 +228,7 @@ def test_unknown_template_name_raises():
 
 
 def test_sources_stay_verbatim_plain_strings():
-    card = MeetingProposalV1().to_card("t-3", with_blocked(), USERS)
+    card = to_card(with_blocked())
 
     assert card["items"][0]["source"] == HTML_SOURCE
     assert [b["source"] for b in card["blocked"]] == [ALL_DONE, HTML_SOURCE]
@@ -138,7 +255,7 @@ def test_readonly_after_submit_shows_outcomes_and_no_actions():
         ItemResult(index=3, issue_id=None, outcome="failed", reason="寫入失敗", fields=None,
                    error_type="OperationalError"),
     ])
-    card = MeetingProposalV1().to_readonly("t-1", m1_weekly(), result, USERS)
+    card = to_readonly(m1_weekly(), result)
 
     assert card["actions"] == []
     assert card["status"] == "submitted"
@@ -149,20 +266,45 @@ def test_readonly_after_submit_shows_outcomes_and_no_actions():
     assert card["items"][2]["assignee"] == {"value": "u1002", "label": "李美玲"}
     assert card["items"][0]["status"] == {"value": "done", "label": "已完成"}
     assert card["items"][0]["before"]["assignee"] == {"value": "u1001", "label": "王小明"}
-    assert card["summary"] == "已寫入 2 筆，1 筆寫入失敗"
+    assert card["items"][0]["issue"] == {"id": "ISSUE-1", "title": "結帳頁 bug：優惠券折抵後金額錯誤",
+                                         "ref": "優惠券折抵", "method": "contains", "ratio": 0.43}
+    assert card["items"][2]["issue"] is None
+    assert card["summary"] == "已寫入 2 筆，2 筆沒有寫入。"
+
+
+def test_readonly_issue_is_the_one_written_when_the_user_picked_another():
+    result = SubmitResult(status="submitted", results=[
+        ItemResult(index=0, issue_id="ISSUE-10", outcome="written", reason=None,
+                   fields=Fields(title="訂單查詢頁分頁錯誤", assignee="u1004", status="done"), error_type=None),
+    ])
+    proposal = Proposal(kind="meeting", blocked=[], items=m1_weekly().items[:1])
+    item = to_readonly(proposal, result)["items"][0]
+
+    assert item["issue_id"] == "ISSUE-10"
+    assert item["issue"]["id"] == "ISSUE-10"
+    assert item["issue"]["title"] == "訂單查詢頁分頁錯誤"
+
+
+def test_readonly_ambiguous_line_left_disabled_shows_no_assignee():
+    result = SubmitResult(status="submitted", results=[
+        ItemResult(index=0, issue_id=None, outcome="disabled", reason=None, fields=None, error_type=None),
+    ])
+    item = to_readonly(Proposal(kind="meeting", blocked=[], items=[ambiguous_create()]), result)["items"][0]
+
+    assert item["assignee"] == {"value": None, "label": None}
 
 
 def test_readonly_after_cancel_shows_cancelled():
-    card = MeetingProposalV1().to_readonly("t-1", m1_weekly(), SubmitResult(status="cancelled", results=[]), USERS)
+    card = to_readonly(m1_weekly(), SubmitResult(status="cancelled", results=[]))
 
     assert card["actions"] == []
     assert card["status_label"] == "已取消"
     assert all(i["outcome"] is None for i in card["items"])
-    assert card["summary"] == "已取消，沒有寫入"
+    assert card["summary"] == "已取消，沒有寫入任何東西。"
 
 
 def written(index):
-    return ItemResult(index=index, issue_id=f"ISSUE-{index}", outcome="written", reason=None,
+    return ItemResult(index=index, issue_id=f"ISSUE-{index + 1}", outcome="written", reason=None,
                       fields=Fields(title="t", assignee="u1001", status="todo"), error_type=None)
 
 
@@ -170,19 +312,18 @@ def test_summary_counts_all_written():
     proposal = Proposal(kind="meeting", blocked=[], items=m1_weekly().items[:2])
     result = SubmitResult(status="submitted", results=[written(0), written(1)])
 
-    assert MeetingProposalV1().to_readonly("t-1", proposal, result, USERS)["summary"] == "已寫入 2 筆"
+    assert to_readonly(proposal, result)["summary"] == "已寫入 2 筆。"
 
 
-def test_summary_counts_card_blocked_and_blocked_lines_together():
+def test_summary_counts_card_blocked_and_unwritten_lines_together():
     proposal = with_blocked()
-    proposal.items.append(CardItem(index=1, action="create", issue_id=None, version=None, before=None,
-                                   fields=Fields(title="u", assignee="u1002", status="todo"), source="s"))
+    proposal.items.append(line(index=1, fields=Fields(title="u", assignee="u1002", status="todo"), source="s"))
     result = SubmitResult(status="submitted", results=[
         written(0),
         ItemResult(index=1, issue_id=None, outcome="blocked", reason="不是你的工單", fields=None, error_type=None),
     ])
 
-    assert MeetingProposalV1().to_readonly("t-1", proposal, result, USERS)["summary"] == "已寫入 1 筆，3 筆被擋下"
+    assert to_readonly(proposal, result)["summary"] == "已寫入 1 筆，3 筆沒有寫入。"
 
 
 def test_summary_says_zero_written_when_nothing_was_written():
@@ -192,16 +333,17 @@ def test_summary_says_zero_written_when_nothing_was_written():
                    error_type="OperationalError"),
     ])
 
-    assert MeetingProposalV1().to_readonly("t-1", proposal, result, USERS)["summary"] == "已寫入 0 筆，1 筆寫入失敗"
+    assert to_readonly(proposal, result)["summary"] == "已寫入 0 筆，1 筆沒有寫入。"
 
 
 def test_readonly_items_omit_choices():
     result = SubmitResult(status="submitted", results=[written(0)])
     proposal = Proposal(kind="meeting", blocked=[], items=m1_weekly().items[:1])
-    item = MeetingProposalV1().to_readonly("t-1", proposal, result, USERS)["items"][0]
+    item = to_readonly(proposal, result)["items"][0]
 
     assert "choices" not in item["assignee"]
     assert "choices" not in item["status"]
+    assert "choices" not in item["issue"]
 
 
 def test_process_action_submit_returns_a_submission():
@@ -242,20 +384,30 @@ def test_render_picks_template_by_kind_and_readonly_by_status():
     proposal = m1_weekly().model_dump()
 
     open_card = render("t-1", {"sub": "u1001", "kind": "meeting", "status": "open", "proposal": proposal,
-                               "result": None}, USERS)
+                               "result": None}, USERS, ISSUES)
     assert open_card["template"]["name"] == "meeting-proposal"
     assert [a["id"] for a in open_card["actions"]] == ["submit", "cancel"]
+    assert open_card["items"][0]["issue"]["choices"] == U1001_SCOPE
 
     request = Proposal(kind="request", blocked=[], items=[m1_weekly().items[1]]).model_dump()
     done = render("t-2", {"sub": "u1001", "kind": "request", "status": "cancelled", "proposal": request,
-                          "result": {"status": "cancelled", "results": []}}, USERS)
+                          "result": {"status": "cancelled", "results": []}}, USERS, ISSUES)
     assert done["template"]["name"] == "issue-update"
     assert done["actions"] == []
     assert done["status_label"] == "已取消"
-    assert done["summary"] == "已取消，沒有寫入"
+    assert done["summary"] == "已取消，沒有寫入任何東西。"
+
+
+def test_render_keeps_an_ambiguous_assignee_empty():
+    proposal = Proposal(kind="meeting", blocked=[], items=[ambiguous_create()]).model_dump()
+    card = render("t-1", {"sub": "u1001", "kind": "meeting", "status": "open", "proposal": proposal,
+                          "result": None}, USERS, ISSUES)
+
+    assert card["items"][0]["assignee"]["value"] is None
+    assert card["items"][0]["assignee"]["hint"] == AMBIGUOUS
 
 
 def test_render_rejects_unknown_kind():
     with pytest.raises(ValueError, match="chat"):
         render("t-1", {"sub": "u1001", "kind": "chat", "status": "open", "proposal": m1_weekly().model_dump(),
-                       "result": None}, USERS)
+                       "result": None}, USERS, ISSUES)

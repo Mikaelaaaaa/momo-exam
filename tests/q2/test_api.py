@@ -14,7 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from q2 import audit
-from q2.api import app_from_env, create_app
+from q2.api import MAX_CHAT_CHARS, app_from_env, create_app
 from q2.audit import LOGGER_NAME
 from q2.domain import ModelOutputError
 from q2.gateway_model import GatewayModel
@@ -202,6 +202,16 @@ def test_same_text_from_another_user_opens_a_new_card(client, tokens):
     assert other.json()["thread_id"] != first.json()["thread_id"]
 
 
+@pytest.mark.parametrize("path", ["/meetings", "/requests"])
+def test_text_over_the_chat_limit_is_413_naming_the_limit_without_a_model_call(client, tokens, model, path):
+    r = client.post(path, json={"text": "字" * (MAX_CHAT_CHARS + 1)}, headers=tokens.headers("u1001"))
+
+    assert r.status_code == 413, r.text
+    assert str(MAX_CHAT_CHARS) in r.json()["detail"]
+    assert model.calls == 0
+    assert client.get("/cards", headers=tokens.headers("u1001")).json() == []
+
+
 def test_request_flow_returns_200(client, tokens):
     r = client.post("/requests", json={"text": "ISSUE-2 已撤回"}, headers=tokens.headers("u1001"))
     assert r.status_code == 200
@@ -312,6 +322,25 @@ def test_my_issues_only_lists_the_callers_issues(client, tokens):
     r = client.get("/issues/mine", headers=tokens.headers("u1001"))
     assert r.status_code == 200
     assert {i["issue_id"] for i in r.json()} == {"ISSUE-1", "ISSUE-2", "ISSUE-3", "ISSUE-10"}
+
+
+def test_my_issues_carry_assignee_and_reporter_names_next_to_the_subs(client, users, tokens):
+    r = client.get("/issues/mine", headers=tokens.headers("u1001"))
+
+    assert r.status_code == 200
+    for issue in r.json():
+        assert {"issue_id", "title", "assignee", "reporter", "status", "version"} <= set(issue)
+        assert issue["assignee_name"] == users[issue["assignee"]]["name"]
+        assert issue["reporter_name"] == users[issue["reporter"]]["name"]
+    [cart] = [i for i in r.json() if i["issue_id"] == "ISSUE-2"]
+    assert (cart["assignee_name"], cart["reporter_name"]) == ("王小明", "王小明")
+
+
+def test_my_issues_with_a_reporter_missing_from_the_roster_raises(client, app, tokens):
+    app.state.store.create("名冊外的建立者", "u1001", "u9999", "todo", "idem-unknown-reporter")
+
+    with pytest.raises(KeyError, match="u9999"):
+        client.get("/issues/mine", headers=tokens.headers("u1001"))
 
 
 def test_healthz_and_readyz_are_200(client):
