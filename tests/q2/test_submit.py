@@ -476,7 +476,7 @@ def test_concurrent_submits_of_one_card_write_one_set(tmp_path, model, users, st
 
     assert results[0] == results[1]
     assert results[0] == SubmitResult.model_validate(tm.card(THREAD)["result"])
-    assert [r.outcome for r in results[0].results] == ["written"] * 3
+    assert [r.outcome for r in results[0].results] == ["written"] * 5
     assert len(store.all()) == 13
 
 
@@ -525,7 +525,7 @@ def test_changed_resubmit_after_crash_midway_writes_nothing(tmp_path, model, use
 
     result = tm.submit(THREAD, send_all(proposal, {2: change}))
 
-    assert [(r.outcome, r.reason) for r in result.results] == [("blocked", "這張卡已在送出中或已送出")] * 3
+    assert [(r.outcome, r.reason) for r in result.results] == [("blocked", "這張卡已在送出中或已送出")] * 5
     assert store.all() == before
     assert tm.card(THREAD)["status"] == "open"
 
@@ -536,7 +536,7 @@ def test_same_resubmit_after_crash_midway_finishes(tmp_path, model, users, store
 
     result = tm.submit(THREAD, send_all(proposal))
 
-    assert [r.outcome for r in result.results] == ["written"] * 3
+    assert [r.outcome for r in result.results] == ["written"] * 5
     assert len(store.all()) == 13
     assert titles(store).count("結帳頁加上發票載具欄位") == 1
     assert [store.get(i)["version"] for i in ("ISSUE-1", "ISSUE-2")] == [2, 2]

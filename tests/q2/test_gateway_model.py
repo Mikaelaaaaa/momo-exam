@@ -125,6 +125,13 @@ def test_m1_prompt_asks_for_what_the_meeting_said():
         assert "source 是原文裡對應的那一行，原樣照抄" in system
 
 
+def test_prompt_expands_a_sentence_covering_many_issues_over_the_list_and_flags_what_reaches_beyond_it():
+    for system in system_prompts(MINE):
+        assert "一句話涵蓋多張工單時，下面清單裡它涵蓋的每一張各回一筆 update，issue_id 填那張的編號" in system
+        assert "句子還指到清單以外（例如所有人、大家），再加一筆 all_issues 為 true" in system
+        assert "不要自己展開成多筆" not in system
+
+
 @pytest.mark.parametrize("word", ["撤回", "撤掉", "撤銷", "封存", "不做了", "取消這張"])
 @pytest.mark.parametrize("prompt", ["extract", "request"])
 def test_prompt_maps_every_archive_wording_to_archived(prompt, word):

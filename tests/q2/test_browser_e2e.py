@@ -18,6 +18,7 @@ import httpx
 import pytest
 from playwright.sync_api import expect, sync_playwright
 
+from q2.api import MAX_CHAT_BYTES
 from q2_paths import FIXTURES, meeting
 
 pytestmark = pytest.mark.browser
@@ -208,7 +209,7 @@ def test_example_m1_maps_people_and_issues_edits_submits_and_survives_reload(pag
     card = send_and_wait_for_card(page, 0)
     expect(page.get_by_test_id("message-assistant").get_by_test_id("card")).to_have_count(1)
 
-    expect(card.get_by_test_id("card-line")).to_have_count(3)
+    expect(card.get_by_test_id("card-line")).to_have_count(5)
     expect(line(card, 0).get_by_test_id("card-line-issue")).to_have_value("ISSUE-1")
     expect(line(card, 0)).to_contain_text("（包含）")
     expect(line(card, 1).get_by_test_id("card-line-issue")).to_have_value("ISSUE-2")
@@ -217,9 +218,12 @@ def test_example_m1_maps_people_and_issues_edits_submits_and_survives_reload(pag
     expect(create.get_by_test_id("card-line-issue")).to_have_count(0)
     expect(selected_label(create.get_by_test_id("line-assignee"))).to_have_text("李美玲")
     expect(create.get_by_test_id("line-assignee")).to_have_value("u1002")
+    expect(line(card, 3).get_by_test_id("card-line-issue")).to_have_value("ISSUE-3")
+    expect(line(card, 4).get_by_test_id("card-line-issue")).to_have_value("ISSUE-10")
 
-    group = card.get_by_test_id("blocked-group")
-    expect(group).to_have_count(1)
+    groups = card.get_by_test_id("blocked-group")
+    expect(groups).to_have_count(1)
+    group = groups.nth(0)
     expect(group).to_have_attribute("data-code", "no_permission")
     expect(group.locator("strong")).to_have_text("沒有修改權限")
     expect(group.get_by_test_id("blocked-tag")).to_have_text("系統判斷")
@@ -231,26 +235,28 @@ def test_example_m1_maps_people_and_issues_edits_submits_and_survives_reload(pag
     expect(selected_label(create.get_by_test_id("line-assignee"))).to_have_text("陳大文")
 
     button = card.get_by_test_id("card-submit")
-    expect(button).to_have_text("送出 3 筆")
+    expect(button).to_have_text("送出 5 筆")
     first = line(card, 0)
     first.get_by_test_id("line-toggle").click()
     expect(first).to_have_attribute("data-enabled", "false")
     expect(first.get_by_test_id("line-toggle")).to_have_text("復原")
-    expect(button).to_have_text("送出 2 筆")
+    expect(button).to_have_text("送出 4 筆")
     first.get_by_test_id("line-toggle").click()
     expect(first).to_have_attribute("data-enabled", "true")
     expect(first.get_by_test_id("line-toggle")).to_have_text("停用")
-    expect(button).to_have_text("送出 3 筆")
+    expect(button).to_have_text("送出 5 筆")
 
     submit(page, card)
     expected_outcomes = [
         re.compile(r"^✓ ISSUE-1\s+結帳頁 bug：優惠券折抵後金額錯誤\s+已更新為「已完成」$"),
         re.compile(r"^✓ ISSUE-2\s+購物車頁載入過慢\s+已更新為「進行中」$"),
         re.compile(rf"^✓ ISSUE-13\s+{INVOICE_TITLE}\s+已建立$"),
+        re.compile(r"^✓ ISSUE-3\s+登入頁文案更新\s+已更新為「已完成」$"),
+        re.compile(r"^✓ ISSUE-10\s+訂單查詢頁分頁錯誤\s+已更新為「已完成」$"),
     ]
     expect(card).to_contain_text("確認卡・已送出")
     expect(card.get_by_test_id("line-outcome")).to_have_text(expected_outcomes)
-    expect(page.get_by_test_id("result-message")).to_have_text("已寫入 3 筆，1 筆沒有寫入。")
+    expect(page.get_by_test_id("result-message")).to_have_text("已寫入 5 筆，1 筆沒有寫入。")
 
     page.reload()
     expect(greeting(page, "u1001")).to_have_count(1)
@@ -262,7 +268,7 @@ def test_example_m1_maps_people_and_issues_edits_submits_and_survives_reload(pag
     expect(card.get_by_test_id("card-submit")).to_have_count(0)
     expect(card.get_by_test_id("line-assignee")).to_have_count(0)
     expect(card.get_by_test_id("line-outcome")).to_have_text(expected_outcomes)
-    expect(page.get_by_test_id("result-message")).to_have_text("已寫入 3 筆，1 筆沒有寫入。")
+    expect(page.get_by_test_id("result-message")).to_have_text("已寫入 5 筆，1 筆沒有寫入。")
 
 
 def test_example_m3_blocks_out_of_scope_and_shows_injected_html_as_text(page):
@@ -393,3 +399,27 @@ def test_wrong_password_logout_and_no_other_users_bubbles(page):
     page.reload()
     expect(page.get_by_test_id("login-form")).to_be_visible()
     expect(page.get_by_test_id("conversation")).to_be_hidden()
+
+
+def test_u2_oversize_and_non_utf8_files_are_refused_in_red_without_uploading(page):
+    login(page, "u1001")
+    requests = []
+    page.on("request", requests.append)
+    errors = page.get_by_test_id("error-message")
+
+    page.get_by_test_id("file-input").set_input_files(
+        files={"name": "big.md", "mimeType": "text/markdown", "buffer": b"a" * (MAX_CHAT_BYTES + 1)})
+    expect(errors).to_have_text([f"檔案超過上限 {MAX_CHAT_BYTES // 1024} KB，沒有上傳"])
+    expect(page.get_by_test_id("file-chip")).to_be_hidden()
+
+    page.get_by_test_id("file-input").set_input_files(
+        files={"name": "big5.txt", "mimeType": "text/plain", "buffer": "12/2 週會\n王小明：發票那張結案".encode("big5")})
+    expect(errors).to_have_text([f"檔案超過上限 {MAX_CHAT_BYTES // 1024} KB，沒有上傳",
+                                 "檔案不是 UTF-8 編碼，請另存為 UTF-8 再上傳"])
+    expect(errors.last).to_have_css("color", "rgb(180, 35, 24)")
+    expect(page.get_by_test_id("file-chip")).to_be_hidden()
+
+    page.get_by_test_id("composer-send").click()
+    expect(page.get_by_test_id("message-user")).to_have_count(0)
+    expect(cards(page)).to_have_count(0)
+    assert [r.url for r in requests if r.url.endswith("/chat")] == []

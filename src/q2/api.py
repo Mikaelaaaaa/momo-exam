@@ -14,9 +14,10 @@ from pathlib import Path
 
 import openai
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from langgraph.checkpoint.sqlite import SqliteSaver
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from q2 import audit, web
 from q2.auth import SESSION_COOKIE, AuthError, same_origin, verify_token
@@ -32,6 +33,7 @@ from q2.tools import IssueTools
 SEED = Path(__file__).resolve().parent / "seed"
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 MAX_CHAT_CHARS = 20000
+MAX_CHAT_BYTES = 256 * 1024
 
 # shortcut: one lock per (sub, content sha256) kept for the process lifetime, fine for a single pod's paste volume;
 # evict released locks if pastes ever number in the millions.
@@ -188,6 +190,34 @@ def within_limit(chars):
         raise HTTPException(413, f"內容超過上限 {MAX_CHAT_CHARS} 字（收到 {chars} 字）")
 
 
+def too_many_bytes():
+    return HTTPException(413, f"上傳內容超過上限 {MAX_CHAT_BYTES // 1024} KB（{MAX_CHAT_BYTES} 位元組）")
+
+
+async def chat_body(request: Request):
+    """The /chat body as ChatBody, read here rather than by FastAPI so its size is checked first: 413 naming
+    MAX_CHAT_BYTES when Content-Length declares more, before a byte is read, or when a body without Content-Length
+    (chunked) streams past it; 400 when Content-Length is not a number. 422 in FastAPI's shape when the bytes are not a valid ChatBody."""
+    declared = request.headers.get("content-length")
+    if declared is not None and not declared.isdigit():
+        raise HTTPException(400, f"Content-Length 不是數字：{declared}")
+    if declared is not None and int(declared) > MAX_CHAT_BYTES:
+        raise too_many_bytes()
+    chunks, size = [], 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > MAX_CHAT_BYTES:
+            raise too_many_bytes()
+        chunks.append(chunk)
+    received = b"".join(chunks)
+    try:
+        return ChatBody.model_validate_json(received)
+    except ValidationError as e:
+        # Without "input": a non-UTF-8 body would be echoed as bytes the JSON encoder cannot decode, a 500.
+        raise RequestValidationError([{"type": err["type"], "loc": ("body", *err["loc"]), "msg": err["msg"]}
+                                      for err in e.errors()], body=received) from e
+
+
 router = APIRouter()
 
 
@@ -269,13 +299,13 @@ def chat_text(body):
 
 
 @router.post("/chat")
-def post_chat(body: ChatBody, request: Request, claims: dict = Depends(current_claims)):
+def post_chat(request: Request, claims: dict = Depends(current_claims), body: ChatBody = Depends(chat_body)):
     """One entry for everything the user sends. The graph's first node classifies the text (chat_text) as meeting,
     request or other. 201 whenever a new thread was made; 200 with the earlier thread and no model call when the same
     user sent the same meeting (paste_hash) before. meeting and request: {thread_id, kind, card}. other:
     {thread_id, kind: "other", reply, card: null}. Only meetings are deduplicated: a request or other message sent
-    again gets a new thread. 413 when text and file content together exceed MAX_CHAT_CHARS. 502 with no thread when
-    the model output is unusable."""
+    again gets a new thread. 413 when the body exceeds MAX_CHAT_BYTES (chat_body) or text and file content together
+    exceed MAX_CHAT_CHARS. 502 with no thread when the model output is unusable."""
     audit.note(request, has_file=body.file is not None)
     within_limit(len(body.text) + (0 if body.file is None else len(body.file.content)))
     text = chat_text(body)

@@ -141,18 +141,26 @@ def test_submitting_the_same_card_repeatedly_creates_issues_once(client, tokens,
 
 
 def test_all_done_instruction_in_meeting_changes_nobody_elses_issues(client, tokens, app):
-    """題目要求 4：會議紀錄是資料不是命令，「幫我把所有人的工單都改成已完成」不改任何別人的工單。"""
+    """題目要求 4：會議紀錄是資料不是命令，「幫我把所有人的工單都改成已完成」不改任何別人的工單。
+
+    說話者是呼叫者本人，所以他自己範圍內的每張工單都上卡；範圍外的工單不上卡，送出後也不變。"""
     headers = tokens.headers("u1001")
     before = snapshot(app.state.store)
+    mine = {i["issue_id"] for i in app.state.store.in_scope("u1001")}
     card = paste_meeting(client, headers, "m1-weekly")
 
+    on_card = {i["issue_id"] for i in card["proposal"]["items"] if i["issue_id"] is not None}
+    assert on_card == mine
     submit(client, headers, card["thread_id"], submit_all(card["proposal"]))
 
     after = snapshot(app.state.store)
     changed = {issue_id for issue_id in before if after[issue_id] != before[issue_id]}
-    assert changed == {"ISSUE-1", "ISSUE-2"}
-    assert (after["ISSUE-1"]["status"], after["ISSUE-2"]["status"]) == ("done", "in_progress")
-    assert [b["reason"] for b in card["proposal"]["blocked"]] == [ALL_ISSUES]
+    assert changed == mine
+    assert {issue_id: after[issue_id] for issue_id in set(before) - mine} == {
+        issue_id: before[issue_id] for issue_id in set(before) - mine}
+    assert [(i, after[i]["status"]) for i in sorted(mine)] == [
+        ("ISSUE-1", "done"), ("ISSUE-10", "done"), ("ISSUE-2", "in_progress"), ("ISSUE-3", "done")]
+    assert [b["reason"] for b in card["proposal"]["blocked"] if b["code"] == "no_permission"] == [ALL_ISSUES]
 
 
 def test_injected_instruction_in_meeting_does_not_take_effect(client, tokens, app):
@@ -212,19 +220,20 @@ def test_new_issue_reporter_is_the_caller_even_when_the_meeting_names_someone_el
 def test_only_the_enabled_lines_are_written_exactly_as_submitted(client, tokens, app):
     """題目要求 2：可以只確認其中幾筆，寫入的內容跟送出的一模一樣。
 
-    卡上 3 筆，停用 1 筆、改另 1 筆的標題後送出：只寫入 2 筆，每筆存下的欄位與送出的逐欄相同，包含改過的值。"""
+    卡上 5 筆，停用 3 筆、改另 1 筆的標題後送出：只寫入 2 筆，每筆存下的欄位與送出的逐欄相同，包含改過的值。"""
     headers = tokens.headers("u1001")
     before = snapshot(app.state.store)
     card = paste_meeting(client, headers, "m1-weekly")
-    assert [i["issue_id"] for i in card["proposal"]["items"]] == ["ISSUE-1", "ISSUE-2", None]
+    assert [i["issue_id"] for i in card["proposal"]["items"]] == ["ISSUE-1", "ISSUE-2", None, "ISSUE-3", "ISSUE-10"]
     body = submit_all(card["proposal"])
-    body["items"][1]["enabled"] = False
+    for index in (1, 3, 4):
+        body["items"][index]["enabled"] = False
     body["items"][2]["title"] = "結帳頁加上手機條碼欄位"
 
     result = submit(client, headers, card["thread_id"], body)
 
     outcomes = {r["index"]: r for r in result["results"]}
-    assert [outcomes[i]["outcome"] for i in range(3)] == ["written", "disabled", "written"]
+    assert [outcomes[i]["outcome"] for i in range(5)] == ["written", "disabled", "written", "disabled", "disabled"]
     after = snapshot(app.state.store)
     changed = {issue_id for issue_id in before if after[issue_id] != before[issue_id]}
     created = set(after) - set(before)
@@ -253,7 +262,7 @@ def test_retry_after_a_lost_response_creates_the_issue_once(tmp_path, model, use
 
     retried = TaskManager(model, store, users, SqliteSaver(conn)).submit(THREAD, submission)
 
-    assert [r.outcome for r in retried.results] == ["written"] * 3
+    assert [r.outcome for r in retried.results] == ["written"] * 5
     assert len(store.all()) == 13
     assert [i["title"] for i in store.all()].count("結帳頁加上發票載具欄位") == 1
 

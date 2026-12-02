@@ -41,8 +41,9 @@ def test_m1_weekly_maps_names_and_issue_descriptions_on_the_server(task_manager)
     assert updates["ISSUE-2"].fields.status == "in_progress"
     creates = [item for item in proposal.items if item.action == "create"]
     assert [(item.fields.title, item.fields.assignee) for item in creates] == [("結帳頁加上發票載具欄位", "u1002")]
-    assert [b for b in proposal.blocked if "所有人的工單" in b.source]
-    assert not [item for item in proposal.items if "所有人的工單" in item.source]
+    assert [b for b in proposal.blocked if "所有人的工單" in b.source and b.code == "no_permission"]
+    expanded = {item.issue_id: item.fields.status for item in proposal.items if "所有人的工單" in item.source}
+    assert expanded == {"ISSUE-3": "done", "ISSUE-10": "done"}
 
 
 def test_a1_real_coupon_wording_updates_issue_1(task_manager):

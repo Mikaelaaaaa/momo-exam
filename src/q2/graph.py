@@ -1,5 +1,6 @@
 import re
 import threading
+from collections import Counter
 from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -47,6 +48,12 @@ def error_detail(error):
 def error_code(error):
     """missing_fields when every problem is a field the model left out, invalid_value when any value is wrong."""
     return "missing_fields" if all(e["type"] == "missing" for e in error.errors()) else "invalid_value"
+
+
+def speaker_is_caller(source, sub, users):
+    """True when the line has no 「名字：」 prefix (full-width colon), or its name resolves to the caller alone."""
+    name, mark, _ = source.partition("：")
+    return not mark or resolve_person(name, users) == [sub]
 
 
 def resolve_item(item, kind, issues, scope_ids, users):
@@ -197,13 +204,28 @@ class TaskManager:
 
     def match(self, state):
         """resolve_item for every candidate against all issues, the caller's scope and the roster.
-        Returns {"candidates": [resolved item dicts], "blocked": [...]}."""
+        A meeting sentence with an all_issues item that someone other than the caller said (speaker_is_caller) keeps
+        none of its picked-issue items: its all_issues line is the one no_permission line for it (D11). A request is
+        the caller's own sentence. A covering sentence (one with an all_issues item or several updates) means "every
+        issue not otherwise named", so its update of an issue another sentence also names is dropped, not shown as a
+        duplicate. Returns {"candidates": [resolved item dicts], "blocked": [...]}."""
         scope_ids = {i["issue_id"] for i in self.store.in_scope(state["sub"])}
         issues = self.store.all()
         candidates, blocked = [], list(state["blocked"])
+        not_callers = set()
+        if state["kind"] == "meeting":
+            not_callers = {i["source"] for i in state["candidates"]
+                           if i["all_issues"] and not speaker_is_caller(i["source"], state["sub"], self.users)}
         for item in state["candidates"]:
+            if item["source"] in not_callers and not item["all_issues"] and item["issue_id"] is not None:
+                continue
             outcome, value = resolve_item(item, state["kind"], issues, scope_ids, self.users)
             (candidates if outcome == "candidate" else blocked).append(value)
+        updates = Counter(i["source"] for i in state["candidates"] if i["action"] == "update")
+        covering = {i["source"] for i in state["candidates"] if i["all_issues"]}
+        covering |= {source for source, count in updates.items() if count > 1}
+        named = {c["issue_id"] for c in candidates if c["source"] not in covering and c["issue_id"] is not None}
+        candidates = [c for c in candidates if c["source"] not in covering or c["issue_id"] not in named]
         return {"candidates": candidates, "blocked": blocked}
 
     def check(self, state):

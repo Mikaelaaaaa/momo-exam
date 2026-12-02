@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from q2.api import MAX_CHAT_BYTES
+
 INDEX_HTML = Path(__file__).resolve().parents[2] / "src" / "q2" / "static" / "index.html"
 
 REQUIRED_TESTIDS = [
@@ -175,3 +177,34 @@ def test_examples_fill_the_contract_fixtures(page):
     assert "12/4 需求討論" in script
     assert "<img src=x onerror=alert(1)>" in script
     assert "購物車頁載入過慢那張先撤掉" in script
+
+
+def test_upload_limit_equals_the_server_byte_limit(page):
+    script = "".join(page.scripts)
+
+    assert re.findall(r"const MAX_UPLOAD_BYTES = (\d+);", script) == [str(MAX_CHAT_BYTES)]
+
+
+def test_picked_file_is_checked_by_size_before_it_is_read(page):
+    script = "".join(page.scripts)
+    picked = script[script.index("async function pickFile(){"):]
+
+    assert "if (f.size > MAX_UPLOAD_BYTES) { rejectFile(" in picked
+    assert picked.index("f.size > MAX_UPLOAD_BYTES") < picked.index("f.arrayBuffer()")
+    assert '"檔案超過上限 " + MAX_UPLOAD_BYTES / 1024 + " KB，沒有上傳"' in script
+    assert "f.text()" not in script
+
+
+def test_picked_file_must_decode_as_strict_utf8(page):
+    script = "".join(page.scripts)
+
+    assert 'new TextDecoder("utf-8", {fatal: true}).decode(await f.arrayBuffer())' in script
+    assert 'rejectFile("檔案不是 UTF-8 編碼，請另存為 UTF-8 再上傳")' in script
+
+
+def test_a_rejected_file_is_dropped_and_shown_as_a_red_error_message(source, page):
+    script = "".join(page.scripts)
+
+    assert "function rejectFile(text){ clearUpload(); $(\"thread\").append(errorMsg(text)); scroll(); }" in script
+    assert 'el("span",{class:"error","data-testid":"error-message"}, text)' in script
+    assert ".msg .error{color:var(--bad)}" in source

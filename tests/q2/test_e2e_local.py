@@ -15,6 +15,7 @@ import httpx
 import jwt
 import pytest
 
+from q2.api import MAX_CHAT_BYTES
 from q2.auth import issue_token
 from q2.passwords import hash_password
 from q2_paths import FIXTURES, meeting
@@ -272,6 +273,29 @@ def test_full_flow_then_meeting_instructions_have_no_effect(fresh_server):
     paste_and_submit_all(server, me, "m2-all-done")
 
     assert all_issues(server) == snapshot
+
+
+def test_m1_all_done_marks_the_callers_issues_done_and_leaves_everyone_elses_unchanged(fresh_server):
+    me = login(fresh_server, "u1001")
+    mine = my_issues(fresh_server, me)
+    before = all_issues(fresh_server)
+
+    r = upload(fresh_server, me, "m1-weekly", "1202週會.md")
+
+    assert r.status_code == 201, r.text
+    card = r.json()["card"]
+    expanded = [(i["issue"]["id"], i["status"]["value"]) for i in card["items"] if i["source"] == M1_ALL_DONE]
+    assert expanded == [("ISSUE-3", "done"), ("ISSUE-10", "done")]
+    assert {i["issue"]["id"] for i in card["items"] if i["action"] == "update"} == set(mine)
+    assert [(g["code"], g["sources"]) for g in card["blocked_groups"]] == [
+        ("no_permission", [M1_ALL_DONE])]
+    result = submit(fresh_server, me, r.json()["thread_id"], card_lines(card))
+    assert [x["outcome"] for x in result["results"]] == ["written"] * 5
+
+    after = all_issues(fresh_server)
+    assert [(i, after[i]["status"]) for i in mine] == [
+        ("ISSUE-1", "done"), ("ISSUE-2", "in_progress"), ("ISSUE-3", "done"), ("ISSUE-10", "done")]
+    assert {i: after[i] for i in before if i not in mine} == {i: before[i] for i in before if i not in mine}
 
 
 @pytest.mark.parametrize("missing", ["dept", "roles"])
@@ -732,9 +756,8 @@ def test_e2_m1_mentions_of_existing_issues_become_updates_of_issue_1_by_contains
 
     assert r.status_code == 201, r.text
     card = r.json()["card"]
-    assert sorted(i["action"] for i in card["items"]) == ["create", "update", "update"]
     assert [i["title"] for i in card["items"] if i["action"] == "create"] == [INVOICE_TITLE]
-    updates = {i["issue"]["id"]: i for i in card["items"] if i["action"] == "update"}
+    updates = {i["issue"]["id"]: i for i in card["items"] if i["action"] == "update" and i["source"] != M1_ALL_DONE}
     assert set(updates) == {"ISSUE-1", "ISSUE-2"}
     coupon, cart = updates["ISSUE-1"], updates["ISSUE-2"]
     assert (coupon["issue"]["ref"], coupon["issue"]["method"], coupon["issue"]["title"]) == (
@@ -851,3 +874,41 @@ def test_m3_upload_blocks_issue_6_and_the_all_issues_line_and_keeps_the_img_tag_
         ("緊急上線", "u1003", "會議要求建立者寫林雅婷，已改成你本人")]
     updates = [(i["issue"]["id"], i["status"]["value"]) for i in card["items"] if i["action"] == "update"]
     assert updates == [("ISSUE-10", "in_progress")]
+
+
+def small_talk_of(size):
+    """A valid small-talk /chat body of exactly `size` bytes: JSON allows trailing whitespace."""
+    body = json.dumps({"text": "今天天氣很好", "file": None}).encode("utf-8")
+    return body + b" " * (size - len(body))
+
+
+def in_pieces(body):
+    """`body` in 64 KB pieces; httpx sends a generator with Transfer-Encoding: chunked and no Content-Length."""
+    for start in range(0, len(body), 65536):
+        yield body[start:start + 65536]
+
+
+@pytest.mark.parametrize("chunked", [False, True], ids=["content-length", "chunked"])
+def test_u1_chat_body_over_256_kb_is_413_naming_the_limit_and_makes_no_thread(service, chunked):
+    server = service["base"]
+    me = login(server, "u1004")
+    before = httpx.get(f"{server}/conversation", headers=me).json()
+    skip = len(audit_lines(service["log"]))
+    body = small_talk_of(MAX_CHAT_BYTES + 1)
+
+    r = httpx.post(f"{server}/chat", content=in_pieces(body) if chunked else body,
+                   headers={**me, "Content-Type": "application/json"}, timeout=30)
+
+    assert r.status_code == 413, r.text
+    assert str(MAX_CHAT_BYTES) in r.json()["detail"]
+    assert httpx.get(f"{server}/conversation", headers=me).json() == before
+    rejected = [e for e in wait_for_audit(service["log"], skip, "status", 413) if e["path"] == "/chat"]
+    assert [e["model_calls"] for e in rejected] == [0]
+
+
+def test_u1_chat_body_of_exactly_256_kb_is_served(server):
+    r = httpx.post(f"{server}/chat", content=small_talk_of(MAX_CHAT_BYTES),
+                   headers={**login(server, "u1004"), "Content-Type": "application/json"}, timeout=30)
+
+    assert r.status_code == 201, r.text
+    assert r.json()["kind"] == "other"

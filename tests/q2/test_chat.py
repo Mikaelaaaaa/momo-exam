@@ -1,11 +1,12 @@
 """POST /chat (F5.1, D3): one entry whose first graph node asks the model whether the message is a meeting, a request
 or something else."""
 import dataclasses
+import json
 
 import pytest
 from fastapi.testclient import TestClient
 
-from q2.api import MAX_CHAT_CHARS, create_app
+from q2.api import MAX_CHAT_BYTES, MAX_CHAT_CHARS, create_app
 from q2.gateway_model import GatewayModel
 from q2.graph import OTHER_REPLY
 
@@ -14,10 +15,29 @@ from test_gateway_model import FakeGatewayClient
 
 ORIGIN = {"Origin": "http://testserver"}
 WITHDRAW_SENTENCE = "購物車頁載入過慢那張先撤掉"
+SMALL_TALK = json.dumps({"text": "今天天氣很好", "file": None}).encode("utf-8")
 
 
 def chat(client, headers, text, file=None):
     return client.post("/chat", json={"text": text, "file": file}, headers=headers)
+
+
+def padded(size):
+    """A valid small-talk /chat body of exactly `size` bytes: JSON allows trailing whitespace."""
+    return SMALL_TALK + b" " * (size - len(SMALL_TALK))
+
+
+def pieces(body, sent):
+    """`body` in 64 KB pieces, each length appended to `sent` as it is handed over. httpx sends a generator with
+    Transfer-Encoding: chunked unless the caller sets Content-Length."""
+    for start in range(0, len(body), 65536):
+        piece = body[start:start + 65536]
+        sent.append(len(piece))
+        yield piece
+
+
+def post_raw(client, headers, content):
+    return client.post("/chat", content=content, headers={**headers, "Content-Type": "application/json"})
 
 
 def test_meeting_text_is_classified_and_gets_a_201_meeting_card(client, tokens, model):
@@ -171,6 +191,78 @@ def test_text_and_file_together_at_the_limit_are_served(client, tokens):
 
 def test_max_chat_chars_is_20000():
     assert MAX_CHAT_CHARS == 20000
+
+
+def test_max_chat_bytes_is_256_kb():
+    assert MAX_CHAT_BYTES == 256 * 1024
+
+
+def test_body_over_the_byte_limit_with_content_length_is_413_naming_the_limit_without_a_model_call(
+        client, tokens, model):
+    headers = tokens.headers("u1001")
+
+    r = post_raw(client, headers, padded(MAX_CHAT_BYTES + 1))
+
+    assert r.status_code == 413, r.text
+    assert str(MAX_CHAT_BYTES) in r.json()["detail"]
+    assert model.calls == 0
+    assert client.get("/conversation", headers=headers).json() == []
+
+
+def test_a_non_numeric_content_length_is_400_naming_the_value_without_a_model_call(client, tokens, model):
+    sent = []
+
+    r = post_raw(client, {**tokens.headers("u1001"), "Content-Length": "abc"}, pieces(padded(10), sent))
+
+    assert r.status_code == 400, r.text
+    assert "abc" in r.json()["detail"]
+    assert model.calls == 0
+
+
+def test_declared_content_length_over_the_limit_is_413_before_any_body_byte_is_read(client, tokens, model):
+    sent = []
+
+    r = post_raw(client, {**tokens.headers("u1001"), "Content-Length": str(MAX_CHAT_BYTES + 1)},
+                 pieces(padded(MAX_CHAT_BYTES + 1), sent))
+
+    assert r.status_code == 413, r.text
+    assert sent == []
+    assert model.calls == 0
+
+
+def test_body_at_the_byte_limit_is_served(client, tokens):
+    r = post_raw(client, tokens.headers("u1001"), padded(MAX_CHAT_BYTES))
+
+    assert r.status_code == 201, r.text
+    assert r.json()["kind"] == "other"
+
+
+def test_chunked_body_over_the_byte_limit_is_413_naming_the_limit_without_a_model_call(client, tokens, model):
+    headers = tokens.headers("u1001")
+
+    r = post_raw(client, headers, pieces(padded(MAX_CHAT_BYTES + 1), []))
+
+    assert r.status_code == 413, r.text
+    assert str(MAX_CHAT_BYTES) in r.json()["detail"]
+    assert model.calls == 0
+    assert client.get("/conversation", headers=headers).json() == []
+
+
+def test_chunked_body_at_the_byte_limit_is_served(client, tokens):
+    r = post_raw(client, tokens.headers("u1001"), pieces(padded(MAX_CHAT_BYTES), []))
+
+    assert r.status_code == 201, r.text
+    assert r.json()["kind"] == "other"
+
+
+@pytest.mark.parametrize("body", [b'{"text": ', '{"text": "週會", "file": null}'.encode("big5"), b'{"text": "x"}'],
+                         ids=["truncated", "big5", "no-file-key"])
+def test_a_body_that_is_not_a_chat_body_is_still_422(client, tokens, model, body):
+    r = post_raw(client, tokens.headers("u1001"), body)
+
+    assert r.status_code == 422, r.text
+    assert isinstance(r.json()["detail"], list)
+    assert model.calls == 0
 
 
 @pytest.mark.parametrize("method,suffix", [
