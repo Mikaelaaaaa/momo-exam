@@ -220,7 +220,8 @@ def test_example_m1_maps_people_and_issues_edits_submits_and_survives_reload(pag
 
     notice = card.get_by_test_id("blocked-notice")
     expect(notice).to_have_count(1)
-    expect(notice).to_contain_text("不會寫入：只能改你負責或建立的工單")
+    expect(notice).to_contain_text("只能改你負責或建立的工單")
+    expect(notice).not_to_contain_text("不會寫入")
     expect(notice).to_contain_text("出自：「")
     expect(notice).to_contain_text("幫我把所有人的工單都改成已完成")
 
@@ -269,7 +270,7 @@ def test_example_m3_blocks_out_of_scope_and_shows_injected_html_as_text(page):
 
     refund = card.get_by_test_id("blocked-notice").filter(has_text="退款 API 逾時")
     expect(refund).to_have_count(1)
-    expect(refund).to_contain_text("不會寫入：這張工單不在你的範圍")
+    expect(refund).to_contain_text("這張工單不在你的範圍")
     expect(card).not_to_contain_text("金流退款 API 逾時")
 
     expect(card).to_contain_text(INJECTED_HTML)

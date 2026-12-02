@@ -309,7 +309,7 @@ function showReply(entry){
 function intro(kind, card){
   const n = card.items.length;
   if (kind === "request") {
-    if (!n) return "這個修改不會寫入：";
+    if (!n) return "這個修改沒辦法處理：";
     const it = card.items[0];
     return it.before && it.before.status.value !== it.status.value ? "要把這張工單改成" + it.status.label + "，請確認：" : "要修改這張工單，請確認：";
   }
@@ -322,7 +322,7 @@ function blockedPart(card){
   if (!card.blocked.length) return [];
   const wrap = el("div",{class:"blocked"});
   for (const b of card.blocked) wrap.append(el("div",{class:"notice","data-testid":"blocked-notice"},
-    "不會寫入：", el("span",{"data-testid":"blocked-reason"}, b.reason),
+    el("strong",{"data-testid":"blocked-reason"}, b.reason),
     el("span",{class:"src"}, "出自：「", el("span",{"data-testid":"blocked-source"}, b.source), "」")));
   return [wrap];
 }
