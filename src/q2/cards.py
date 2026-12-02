@@ -5,7 +5,7 @@ from typing import get_args
 
 from q2.domain import AMBIGUOUS_ASSIGNEE, BLOCKED_KINDS, Proposal, Status, Submission, SubmitResult
 
-STATUS_LABELS = {"todo": "待處理", "in_progress": "進行中", "done": "已完成", "withdrawn": "已撤回"}
+STATUS_LABELS = {"todo": "待處理", "in_progress": "進行中", "done": "已完成", "archived": "封存"}
 STATUS_CHOICES = [{"value": s, "label": STATUS_LABELS[s]} for s in get_args(Status)]
 CARD_STATUS_LABELS = {"open": "待確認", "submitted": "已送出", "cancelled": "已取消"}
 OUTCOME_LABELS = {"written": "已寫入", "disabled": "已停用", "blocked": "已擋下", "failed": "寫入失敗"}

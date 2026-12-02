@@ -68,7 +68,7 @@ def test_p5_withdraw_sentence_is_a_201_request_card(client, tokens):
     body = r.json()
     assert body["kind"] == "request"
     assert body["card"]["template"]["name"] == "issue-update"
-    assert [(i["issue"]["id"], i["status"]["value"]) for i in body["card"]["items"]] == [("ISSUE-2", "withdrawn")]
+    assert [(i["issue"]["id"], i["status"]["value"]) for i in body["card"]["items"]] == [("ISSUE-2", "archived")]
 
 
 @pytest.mark.parametrize(("sentence", "title", "assignee"), [

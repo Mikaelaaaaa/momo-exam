@@ -56,4 +56,4 @@ def test_a2_real_cart_request_withdraws_issue_2(task_manager):
     proposal = task_manager.propose("a2", "u1001", "request", "購物車頁那張先撤掉")
     print(json.dumps(proposal.model_dump(), ensure_ascii=False, indent=2))
 
-    assert [(i.action, i.issue_id, i.fields.status) for i in proposal.items] == [("update", "ISSUE-2", "withdrawn")]
+    assert [(i.action, i.issue_id, i.fields.status) for i in proposal.items] == [("update", "ISSUE-2", "archived")]

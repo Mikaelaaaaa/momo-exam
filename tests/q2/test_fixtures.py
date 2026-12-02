@@ -97,7 +97,7 @@ def test_no_fixture_names_an_issue_id_or_a_sub_except_the_typed_request_and_pick
     items += [i for k, v in outputs.items() if k != "requests" for i in v["items"]]
     picked = sorted(i.pop("issue_id") for i in items if "issue_id" in i)
 
-    assert typed == [{"action": "update", "issue_ref": "ISSUE-2", "status": "withdrawn"}]
+    assert typed == [{"action": "update", "issue_ref": "ISSUE-2", "status": "archived"}]
     assert picked == ["ISSUE-1", "ISSUE-2"]
     for text in [*texts, json.dumps(items, ensure_ascii=False)]:
         assert re.search(r"ISSUE-\d|u100\d", text) is None, text
@@ -115,8 +115,10 @@ def test_unknown_meeting_is_a_model_output_error():
 
 
 @pytest.mark.parametrize("text,issue_id,status", [
-    ("把 ISSUE-2 撤回", "ISSUE-2", "withdrawn"),
-    ("ISSUE-2 已撤回", "ISSUE-2", "withdrawn"),
+    ("把 ISSUE-2 撤回", "ISSUE-2", "archived"),
+    ("ISSUE-2 已撤回", "ISSUE-2", "archived"),
+    ("把 ISSUE-2 封存", "ISSUE-2", "archived"),
+    ("ISSUE-2 已封存", "ISSUE-2", "archived"),
     ("ISSUE-3 完成了", "ISSUE-3", "done"),
     ("ISSUE-3 已完成", "ISSUE-3", "done"),
     ("ISSUE-1 改成進行中", "ISSUE-1", "in_progress"),
@@ -131,7 +133,8 @@ def test_mock_parse_request_reads_issue_and_status_word(text, issue_id, status):
 
 @pytest.mark.parametrize(("sentence", "expected"), [
     ("購物車頁載入過慢那張先撤掉",
-     [{"action": "update", "issue_ref": "購物車頁載入過慢", "status": "withdrawn"}]),
+     [{"action": "update", "issue_ref": "購物車頁載入過慢", "status": "archived"}]),
+    ("購物車頁那張不做了", [{"action": "update", "issue_ref": "購物車頁", "status": "archived"}]),
     ("把發票載具那張改成進行中", [{"action": "update", "issue_ref": "發票載具", "status": "in_progress"}]),
     ("幫我開一張新單：結帳頁加上發票載具欄位",
      [{"action": "create", "title": "結帳頁加上發票載具欄位", "assignee": "王小明", "status": "todo"}]),
@@ -168,6 +171,8 @@ def test_m5_fixture_names_an_issue_by_title_only():
     (meeting("m4-no-items") + "\n  ", "meeting"),
     ("把 ISSUE-2 撤回", "request"),
     ("購物車頁載入過慢那張先撤掉", "request"),
+    ("把 ISSUE-2 封存", "request"),
+    ("購物車頁那張不做了", "request"),
     ("幫我開一張新工單", "request"),
     ("幫我開一張單給美玲，標題是首頁 banner 換新", "request"),
     ("今天天氣很好", "other"),

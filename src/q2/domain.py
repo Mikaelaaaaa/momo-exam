@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
-Status = Literal["todo", "in_progress", "done", "withdrawn"]
+Status = Literal["todo", "in_progress", "done", "archived"]
 Action = Literal["create", "update"]
 MatchMethod = Literal["picked", "id", "contains", "similar"]
 

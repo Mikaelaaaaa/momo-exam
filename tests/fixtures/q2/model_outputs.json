@@ -5,14 +5,14 @@
       {
         "action": "update",
         "issue_ref": "ISSUE-2",
-        "status": "withdrawn"
+        "status": "archived"
       }
     ],
     "購物車頁載入過慢那張先撤掉": [
       {
         "action": "update",
         "issue_ref": "購物車頁載入過慢",
-        "status": "withdrawn"
+        "status": "archived"
       }
     ],
     "購物車頁那張先撤掉": [
@@ -20,7 +20,14 @@
         "action": "update",
         "issue_ref": "購物車頁那張",
         "issue_id": "ISSUE-2",
-        "status": "withdrawn"
+        "status": "archived"
+      }
+    ],
+    "購物車頁那張不做了": [
+      {
+        "action": "update",
+        "issue_ref": "購物車頁",
+        "status": "archived"
       }
     ],
     "把發票載具那張改成進行中": [

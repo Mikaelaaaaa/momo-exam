@@ -296,11 +296,11 @@ def test_example_b_withdraws_issue_2_and_the_drawer_shows_it(page):
     expect(card.get_by_test_id("card-line")).to_have_count(1)
     only = card.get_by_test_id("card-line")
     expect(only.get_by_test_id("card-line-issue")).to_have_value("ISSUE-2")
-    expect(selected_label(only.get_by_test_id("line-status"))).to_have_text("已撤回")
+    expect(selected_label(only.get_by_test_id("line-status"))).to_have_text("封存")
 
     submit(page, card)
     open_my_issues(page)
-    expect(issue_row(page, "ISSUE-2")).to_contain_text("已撤回")
+    expect(issue_row(page, "ISSUE-2")).to_contain_text("封存")
 
 
 def test_c2_asking_to_open_an_issue_gives_a_blank_create_card_submittable_once_titled(page):

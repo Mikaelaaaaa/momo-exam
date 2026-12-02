@@ -1,14 +1,16 @@
 from pathlib import Path
+from typing import get_args
 
 import pytest
 from pydantic import ValidationError
 
+from q2 import cards
 from q2.cards import IssueUpdateV1, MeetingProposalV1, TemplateNotFound, get_template, render
-from q2.domain import Blocked, CardItem, Fields, ItemResult, Proposal, Submission, SubmitResult
+from q2.domain import Blocked, CardItem, Fields, ItemResult, Proposal, Status, Submission, SubmitResult
 
 INDEX_HTML = Path(__file__).resolve().parents[2] / "src" / "q2" / "static" / "index.html"
 STATUS_CHOICES = [{"value": "todo", "label": "待處理"}, {"value": "in_progress", "label": "進行中"},
-                  {"value": "done", "label": "已完成"}, {"value": "withdrawn", "label": "已撤回"}]
+                  {"value": "done", "label": "已完成"}, {"value": "archived", "label": "封存"}]
 USERS = {
     "u1004": {"sub": "u1004", "name": "林雅婷", "dept": "ec-platform", "roles": ["manager"]},
     "u1001": {"sub": "u1001", "name": "王小明", "dept": "ec-platform", "roles": ["engineer"]},
@@ -291,6 +293,18 @@ def test_page_never_parses_strings_as_html():
         assert sink not in page
     assert "textContent" in page
     assert "登入已失效" in page
+
+
+def test_status_choices_are_exactly_four_and_archived_is_labelled_fengcun():
+    assert get_args(Status) == ("todo", "in_progress", "done", "archived")
+    assert cards.STATUS_CHOICES == STATUS_CHOICES
+    assert cards.STATUS_LABELS["archived"] == "封存"
+
+
+def test_page_status_map_labels_archived_fengcun():
+    page = INDEX_HTML.read_text(encoding="utf-8")
+
+    assert 'const STATUS = {todo:"待處理",in_progress:"進行中",done:"已完成",archived:"封存"};' in page
 
 
 def test_readonly_after_submit_shows_outcomes_and_no_actions():

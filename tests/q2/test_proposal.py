@@ -139,6 +139,8 @@ ISSUE_2_IN_PROGRESS = {"action": "update", "issue_ref": "ISSUE-2", "status": "in
      "missing_fields", "不合 schema：source Field required"),
     ("meeting", [{"action": "create", "title": "新單", "assignee": "王小明", "status": "closed", "source": "s"}],
      "invalid_value", None),
+    ("meeting", [{"action": "update", "issue_ref": "ISSUE-2", "status": "withdrawn", "source": "s"}],
+     "invalid_value", None),
     ("meeting", [{"action": "update", "issue_ref": "ISSUE-2", "assignee_sub": "u1002", "source": "s"}],
      "invalid_value", None),
     ("meeting", ["ISSUE-2"], "invalid_value", "不合 schema：item 不是物件（str）"),
@@ -242,7 +244,7 @@ def test_a2_real_request_wording_is_mapped_by_the_issue_the_model_picked(tm):
     proposal = tm.propose("t1", "u1001", "request", "購物車頁那張先撤掉")
 
     assert [(i.action, i.issue_id, i.match_method, i.fields.status) for i in proposal.items] == [
-        ("update", "ISSUE-2", "picked", "withdrawn")]
+        ("update", "ISSUE-2", "picked", "archived")]
     assert proposal.blocked == []
 
 
@@ -635,7 +637,7 @@ def test_flow_b_withdraw_own_issue_by_typed_id(tm, store, mock_model):
     assert (item.index, item.action, item.issue_id, item.version) == (0, "update", "ISSUE-3", 1)
     assert (item.issue_ref, item.match_method, item.match_ratio) == ("ISSUE-3", "id", 1.0)
     assert item.before.status == "todo"
-    assert item.fields.model_dump() == {"title": "登入頁文案更新", "assignee": "u1002", "status": "withdrawn"}
+    assert item.fields.model_dump() == {"title": "登入頁文案更新", "assignee": "u1002", "status": "archived"}
     assert item.source == "把 ISSUE-3 改成已撤回"
     assert proposal.blocked == []
     assert store.all() == before
@@ -646,7 +648,15 @@ def test_flow_b_withdraw_own_issue_by_wording(tm):
     proposal = tm.propose("t1", "u1001", "request", "購物車頁載入過慢那張先撤掉")
 
     assert [(i.issue_id, i.issue_ref, i.match_method, i.fields.status) for i in proposal.items] == [
-        ("ISSUE-2", "購物車頁載入過慢", "contains", "withdrawn")]
+        ("ISSUE-2", "購物車頁載入過慢", "contains", "archived")]
+    assert proposal.blocked == []
+
+
+@pytest.mark.parametrize("sentence", ["把 ISSUE-2 封存", "購物車頁那張不做了"])
+def test_flow_b_archive_wordings_propose_archived(tm, sentence):
+    proposal = tm.propose("t1", "u1001", "request", sentence)
+
+    assert [(i.issue_id, i.fields.status) for i in proposal.items] == [("ISSUE-2", "archived")]
     assert proposal.blocked == []
 
 
@@ -686,7 +696,7 @@ def test_chat_classifies_a_request_then_runs_flow_b(tm):
 
     card = tm.card("t1")
     assert kind == card["kind"] == "request"
-    assert [(i["issue_id"], i["fields"]["status"]) for i in card["proposal"]["items"]] == [("ISSUE-3", "withdrawn")]
+    assert [(i["issue_id"], i["fields"]["status"]) for i in card["proposal"]["items"]] == [("ISSUE-3", "archived")]
 
 
 def test_chat_other_ends_with_the_reply_and_no_proposal(tm, mock_model):

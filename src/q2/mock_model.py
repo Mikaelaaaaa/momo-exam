@@ -5,8 +5,8 @@ import re
 from q2 import audit
 from q2.domain import ModelOutputError
 
-REQUEST_PATTERN = re.compile(r"(ISSUE-\d+).*?(已?完成|已?撤回|進行中|待處理)")
-STATUS_WORDS = {"完成": "done", "撤回": "withdrawn", "進行中": "in_progress", "待處理": "todo"}
+REQUEST_PATTERN = re.compile(r"(ISSUE-\d+).*?(已?完成|已?撤回|已?封存|進行中|待處理)")
+STATUS_WORDS = {"完成": "done", "撤回": "archived", "封存": "archived", "進行中": "in_progress", "待處理": "todo"}
 
 
 class UnknownMeetingError(ModelOutputError):

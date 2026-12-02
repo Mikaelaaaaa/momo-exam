@@ -9,6 +9,7 @@ ITEM_FORMAT = (
     f"{', '.join(ProposedItem.model_fields)}。"
     'action 是 "create" 或 "update"；'
     f"status 只能是 {', '.join(get_args(Status))}；"
+    "原文說撤回、撤掉、撤銷、封存、不做了、取消這張時，status 是 archived；"
     "只寫原文講的話，不要自己寫使用者代號或工單編號。"
     "assignee 與 reporter 的人名照原話，全名或去姓的名都可以（例如「小明」）；"
     "reporter 只在原文要求建立者是誰時才填。"

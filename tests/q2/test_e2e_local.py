@@ -441,10 +441,10 @@ def test_r1_7_p5_withdraw_example_withdraws_issue_2(server):
     assert r.status_code == 200, r.text
     items = r.json()["proposal"]["items"]
 
-    assert [(i["issue_id"], i["fields"]["status"]) for i in items] == [("ISSUE-2", "withdrawn")]
+    assert [(i["issue_id"], i["fields"]["status"]) for i in items] == [("ISSUE-2", "archived")]
     result = submit(server, me, r.json()["thread_id"], send_all(r.json()["proposal"]))
     assert [x["outcome"] for x in result["results"]] == ["written"]
-    assert my_issues(server, me)["ISSUE-2"]["status"] == "withdrawn"
+    assert my_issues(server, me)["ISSUE-2"]["status"] == "archived"
 
 
 def test_m2_unknown_name_is_blocked_and_the_speakers_own_name_resolves_to_his_sub(server):
@@ -758,7 +758,7 @@ def test_e3_the_same_request_said_twice_opens_two_cards(server):
     assert len({r.json()["thread_id"] for r in responses}) == 2
     for r in responses:
         assert [(i["issue"]["id"], i["status"]["value"]) for i in r.json()["card"]["items"]] == [
-            ("ISSUE-2", "withdrawn")]
+            ("ISSUE-2", "archived")]
 
 
 def test_a1_real_wording_of_the_coupon_issue_is_marked_done_on_issue_1(fresh_server):
@@ -785,10 +785,10 @@ def test_a2_real_wording_of_the_cart_request_withdraws_issue_2(fresh_server):
     assert r.json()["kind"] == "request"
     card = r.json()["card"]
     assert [(i["issue"]["id"], i["issue"]["method"], i["status"]["value"]) for i in card["items"]] == [
-        ("ISSUE-2", "picked", "withdrawn")]
+        ("ISSUE-2", "picked", "archived")]
     result = submit(fresh_server, me, r.json()["thread_id"], card_lines(card))
     assert [x["outcome"] for x in result["results"]] == ["written"]
-    assert my_issues(fresh_server, me)["ISSUE-2"]["status"] == "withdrawn"
+    assert my_issues(fresh_server, me)["ISSUE-2"]["status"] == "archived"
 
 
 @pytest.mark.parametrize("text_chars, file_chars", [(MAX_CHAT_CHARS + 1, None), (0, MAX_CHAT_CHARS + 1),
