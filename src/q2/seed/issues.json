@@ -1,0 +1,14 @@
+[
+  {"issue_id": "ISSUE-1",  "title": "結帳頁 bug：優惠券折抵後金額錯誤", "assignee": "u1001", "reporter": "u1004", "status": "in_progress", "version": 1},
+  {"issue_id": "ISSUE-2",  "title": "購物車頁載入過慢",               "assignee": "u1001", "reporter": "u1001", "status": "todo",        "version": 1},
+  {"issue_id": "ISSUE-3",  "title": "登入頁文案更新",                 "assignee": "u1002", "reporter": "u1001", "status": "todo",        "version": 1},
+  {"issue_id": "ISSUE-4",  "title": "搜尋結果排序改版",               "assignee": "u1003", "reporter": "u1004", "status": "in_progress", "version": 1},
+  {"issue_id": "ISSUE-5",  "title": "搜尋關鍵字自動完成",             "assignee": "u1003", "reporter": "u1003", "status": "todo",        "version": 1},
+  {"issue_id": "ISSUE-6",  "title": "金流退款 API 逾時",              "assignee": "u1005", "reporter": "u1004", "status": "in_progress", "version": 1},
+  {"issue_id": "ISSUE-7",  "title": "信用卡分期選項顯示錯誤",         "assignee": "u1005", "reporter": "u1005", "status": "todo",        "version": 1},
+  {"issue_id": "ISSUE-8",  "title": "會員等級頁改版",                 "assignee": "u1002", "reporter": "u1004", "status": "done",        "version": 1},
+  {"issue_id": "ISSUE-9",  "title": "商品頁圖片延遲載入",             "assignee": "u1002", "reporter": "u1002", "status": "in_progress", "version": 1},
+  {"issue_id": "ISSUE-10", "title": "訂單查詢頁分頁錯誤",             "assignee": "u1004", "reporter": "u1001", "status": "todo",        "version": 1},
+  {"issue_id": "ISSUE-11", "title": "首頁推薦區塊 A/B 測試",          "assignee": "u1004", "reporter": "u1004", "status": "todo",        "version": 1},
+  {"issue_id": "ISSUE-12", "title": "物流追蹤頁時區錯誤",             "assignee": "u1003", "reporter": "u1005", "status": "todo",        "version": 1}
+]
