@@ -77,6 +77,17 @@ class PageEvents:
         return {"dialogs": self.dialogs, "console_errors": self.console_errors, "page_errors": self.page_errors}
 
 
+class RequestLog:
+    """URLs of every request the page sent. A bound method, because Playwright cannot attach to a builtin like
+    list.append."""
+
+    def __init__(self):
+        self.urls = []
+
+    def record(self, request):
+        self.urls.append(request.url)
+
+
 @pytest.fixture
 def server(tmp_path, passwords):
     """A uvicorn of its own per test, so every test starts from the seed issues and an empty conversation."""
@@ -403,8 +414,8 @@ def test_wrong_password_logout_and_no_other_users_bubbles(page):
 
 def test_u2_oversize_and_non_utf8_files_are_refused_in_red_without_uploading(page):
     login(page, "u1001")
-    requests = []
-    page.on("request", requests.append)
+    requests = RequestLog()
+    page.on("request", requests.record)
     errors = page.get_by_test_id("error-message")
 
     page.get_by_test_id("file-input").set_input_files(
@@ -422,4 +433,4 @@ def test_u2_oversize_and_non_utf8_files_are_refused_in_red_without_uploading(pag
     page.get_by_test_id("composer-send").click()
     expect(page.get_by_test_id("message-user")).to_have_count(0)
     expect(cards(page)).to_have_count(0)
-    assert [r.url for r in requests if r.url.endswith("/chat")] == []
+    assert [url for url in requests.urls if url.endswith("/chat")] == []

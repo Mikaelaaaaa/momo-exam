@@ -122,6 +122,12 @@ def test_draft_key_texts_are_present(source):
     assert [t for t in KEY_TEXTS if t not in source] == []
 
 
+def test_page_declares_an_empty_icon_so_the_browser_never_requests_favicon_ico(page):
+    icons = [attrs for tag, attrs, _ in page.elements if tag == "link" and attrs.get("rel") == "icon"]
+
+    assert icons == [{"rel": "icon", "href": "data:,"}]
+
+
 def test_blocked_lines_never_say_will_not_be_written(source):
     assert "不會寫入" not in source
 
