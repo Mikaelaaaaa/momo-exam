@@ -11,16 +11,19 @@ class IssueTools:
 
     def can_update(self, issue):
         """True when sub is the issue's assignee or reporter."""
-        raise NotImplementedError
+        return self.sub in (issue["assignee"], issue["reporter"])
 
     def search_my_issues(self, query=""):
         """Issues where sub is assignee or reporter, whose title contains `query` (all of them for "")."""
-        raise NotImplementedError
+        return [i for i in self.store.in_scope(self.sub) if query in i["title"]]
 
     def create_issue(self, fields, idem_key):
         """Create from `fields` ({title, assignee, status}); reporter is always sub, a `reporter` key in fields is ignored."""
-        raise NotImplementedError
+        return self.store.create(fields["title"], fields["assignee"], self.sub, fields["status"], idem_key)
 
     def update_issue(self, issue_id, changes, expected_version, idem_key):
         """Write `changes` when sub may update the issue. Raises PermissionDenied, IssueNotFound or VersionConflict."""
-        raise NotImplementedError
+        issue = self.store.get(issue_id)
+        if not self.can_update(issue):
+            raise PermissionDenied(f"{self.sub} 不是 {issue_id} 的 assignee 或 reporter")
+        return self.store.update(issue_id, changes, expected_version, idem_key)
