@@ -110,6 +110,61 @@ def test_one_containing_title_auto_picks_on_the_card(tmp_path, store):
     assert (item.issue_id, item.version, item.issue_candidates) == ("ISSUE-13", 1, None)
 
 
+def manager_of(tmp_path, store, items):
+    checkpointer = SqliteSaver(sqlite3.connect(tmp_path / "h23.db", check_same_thread=False))
+    return TaskManager(FakeModel(items), store, USERS, checkpointer)
+
+
+@pytest.mark.parametrize("refs", [("結帳頁那張", "結帳頁那張"), ("結帳頁 那張", " 結帳頁那張")], ids=["same", "spaces"])
+def test_h23_one_reference_the_model_answered_with_two_picked_issues_is_one_line_to_pick(tmp_path, store, refs):
+    """H23: the real model answered 「結帳頁那張我開始做了」 with one update per 結帳頁 issue, each with its issue_id.
+    One reference is one line; the user picks among the issues the model named and the ones the server matches."""
+    items = [{**STARTED, "issue_ref": refs[0], "issue_id": "ISSUE-13"},
+             {**STARTED, "issue_ref": refs[1], "issue_id": "ISSUE-14"}]
+
+    proposal = manager_of(tmp_path, store, items).propose("t1", "u1001", "meeting", SOURCE)
+
+    assert proposal.blocked == []
+    [item] = proposal.items
+    assert (item.action, item.issue_id, item.match_method) == ("update", None, "contains")
+    assert [c.issue_id for c in item.issue_candidates] == ["ISSUE-1", "ISSUE-13", "ISSUE-14"]
+
+
+def test_h23_two_different_references_in_one_sentence_stay_two_updates(tmp_path, store):
+    """「優惠券那張結掉，購物車那張改成進行中」 changes two issues."""
+    source = "王小明：優惠券那張結掉，購物車那張改成進行中。"
+    items = [{"action": "update", "issue_ref": "優惠券那張", "issue_id": "ISSUE-1", "status": "done", "source": source},
+             {"action": "update", "issue_ref": "購物車那張", "issue_id": "ISSUE-2", "status": "in_progress",
+              "source": source}]
+
+    proposal = manager_of(tmp_path, store, items).propose("t1", "u1001", "meeting", source)
+
+    assert [(i.issue_id, i.fields.status) for i in proposal.items] == [("ISSUE-1", "done"), ("ISSUE-2", "in_progress")]
+
+
+@pytest.mark.parametrize("ref", ["所有", "全部", "所有人的工單"])
+def test_h23_a_shared_reference_that_names_no_title_stays_one_update_per_issue(tmp_path, store, ref):
+    """「全部改完成」 answered with one update per issue and no all_issues flag lists a plural; it is not one issue to
+    pick."""
+    source = "王小明：全部改完成"
+    items = [{"action": "update", "issue_ref": ref, "issue_id": issue_id, "status": "done", "source": source}
+             for issue_id in ("ISSUE-2", "ISSUE-3")]
+
+    proposal = manager_of(tmp_path, store, items).propose("t1", "u1001", "meeting", source)
+
+    assert [(i.issue_id, i.issue_candidates) for i in proposal.items] == [("ISSUE-2", None), ("ISSUE-3", None)]
+
+
+def test_h23_an_all_issues_sentence_still_expands_to_one_line_per_issue(tmp_path, store):
+    source = "王小明：大家的工單都改成已完成吧。"
+    items = [{"action": "update", "all_issues": True, "status": "done", "source": source}]
+
+    proposal = manager_of(tmp_path, store, items).propose("t1", "u1001", "meeting", source)
+
+    assert [i.issue_id for i in proposal.items] == ["ISSUE-1", "ISSUE-2", "ISSUE-3", "ISSUE-10", "ISSUE-13", "ISSUE-14"]
+    assert all(i.issue_candidates is None for i in proposal.items)
+
+
 @pytest.mark.parametrize("picked", [None, ""])
 def test_submit_without_a_picked_issue_writes_nothing(tm, store, picked):
     tm.propose("t1", "u1001", "meeting", SOURCE)

@@ -6,6 +6,7 @@ from typing import NamedTuple
 
 MATCH_THRESHOLD = 0.8
 NAME_SEPARATORS = re.compile(r"[跟和與及、,，]")
+THAT_ONE = re.compile(r"[那這]一?[張個]$")
 
 
 class Match(NamedTuple):
@@ -56,7 +57,8 @@ def match_issue(ref, issues):
     None.
 
     1. `ref` (stripped) equals an issue_id: method "id", ratio 1.0.
-    2. Otherwise, with whitespace removed from both, `ref` contains a title or a title contains `ref`: method
+    2. Otherwise, with whitespace and a trailing 那張／這張／那個／這個／那一張 (THAT_ONE, pointing words that are in no
+       title) removed from `ref` and whitespace from the titles, `ref` contains a title or a title contains `ref`: method
        "contains", when exactly one title equals `ref` that issue, else when exactly one issue contains it that
        one, else Several of every containing issue in the order of `issues`.
     3. Otherwise the issue with the highest difflib ratio, if it reaches MATCH_THRESHOLD: "similar".
@@ -65,7 +67,7 @@ def match_issue(ref, issues):
     for issue in issues:
         if issue["issue_id"] == ref.strip():
             return Match(issue, "id", 1.0)
-    key = compact(ref)
+    key = THAT_ONE.sub("", compact(ref))
     if not key:
         return None
     scored = []

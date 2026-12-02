@@ -4,7 +4,7 @@ import json
 import pytest
 
 from q2.domain import load_users
-from q2.resolve import MATCH_THRESHOLD, Several, match_issue, resolve_person, said_names, said_people, said_subs
+from q2.resolve import MATCH_THRESHOLD, THAT_ONE, Several, match_issue, resolve_person, said_names, said_people, said_subs
 
 from q2_paths import SEED
 
@@ -117,12 +117,22 @@ def test_match_issue_by_id():
 ])
 def test_match_issue_by_containment_in_either_direction(ref, issue_id):
     issue = next(i for i in ISSUES if i["issue_id"] == issue_id)
-    expected = difflib.SequenceMatcher(None, "".join(ref.split()), "".join(issue["title"].split())).ratio()
+    expected = difflib.SequenceMatcher(None, THAT_ONE.sub("", "".join(ref.split())),
+                                       "".join(issue["title"].split())).ratio()
 
     match = match_issue(ref, ISSUES)
 
     assert (match.issue["issue_id"], match.method) == (issue_id, "contains")
     assert match.ratio == expected
+
+
+@pytest.mark.parametrize("ref", ["結帳頁那張", "結帳頁這張", "結帳頁那個", "結帳頁 那一張 "])
+def test_h23_a_trailing_that_one_is_not_part_of_the_reference(ref):
+    """「結帳頁那張」 refers to the 結帳頁 issues; 那張 is not in any title, so it must not stop the containment match."""
+    issues = [{"issue_id": "ISSUE-1", "title": "結帳頁 bug"}, {"issue_id": "ISSUE-13", "title": "結帳頁 UI 改版"},
+              {"issue_id": "ISSUE-2", "title": "購物車頁載入過慢"}]
+
+    assert match_issue(ref, issues) == Several(issues[:2])
 
 
 def test_match_issue_by_similarity_at_threshold():

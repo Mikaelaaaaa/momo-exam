@@ -14,6 +14,8 @@ dedup.
    picked, offering exactly the three 結帳頁 issues."""
 import sys
 
+import httpx
+
 from q2_explore import ALREADY_HANDLED, Tally, describe, evaluate, login, response_body, wait_for_server
 
 NAMES = {"u1001": "王小明", "u1002": "李美玲", "u1003": "陳大文", "u1004": "林雅婷", "u1005": "張志豪"}
@@ -162,47 +164,56 @@ def expansion_specs(client):
             for i in mine if i["status"] not in FINISHED and i["issue_id"] not in named]
 
 
-def year_end(tally):
-    print("\n======== 情境一：年終檔期（四次週會） ========")
-    for sub, name, content, exp, expands in MEETINGS:
-        c = login(sub)
-        case = f"年終 {name}"
-        print(f"\n### {name}（{NAMES[sub]} 上傳）")
-        if expands:
-            exp = {**exp, "items": exp["items"] + expansion_specs(c)}
-        status, body = upload(c, name, content)
-        judge(tally, case, status, body, exp)
-        card = body.get("card")
-        if card is not None and card["items"]:
-            submit(tally, case, c, body["thread_id"], card)
-        again = c.post("/chat", json={"text": "", "file": {"name": name, "content": content}})
-        again_body = response_body(again)
-        tally.check(case, again.status_code == 200 and again_body.get("thread_id") == body.get("thread_id"),
-                    f"同一份再上傳 → 同一個 thread、HTTP 200（實際 {again.status_code}）", again_body)
+def step(tally, case, run, *args):
+    """Run one scenario step; a request that failed (timeout, refused connection), a login refused or a response not
+    shaped like a card is that step's FAIL, and the steps after it still run."""
+    print(f"\n### {case}")
+    try:
+        run(tally, case, *args)
+    except (httpx.HTTPError, RuntimeError, KeyError, TypeError) as e:
+        tally.check(case, False, f"步驟中斷：{type(e).__name__}: {e}", {"error": repr(e)})
 
-    print("\n### 最終狀態對照")
+
+def meeting_step(tally, case, sub, name, content, exp, expands):
+    c = login(sub)
+    if expands:
+        exp = {**exp, "items": exp["items"] + expansion_specs(c)}
+    status, body = upload(c, name, content)
+    judge(tally, case, status, body, exp)
+    card = body.get("card")
+    if card is not None and card["items"]:
+        submit(tally, case, c, body["thread_id"], card)
+    again = c.post("/chat", json={"text": "", "file": {"name": name, "content": content}})
+    again_body = response_body(again)
+    tally.check(case, again.status_code == 200 and again_body.get("thread_id") == body.get("thread_id"),
+                f"同一份再上傳 → 同一個 thread、HTTP 200（實際 {again.status_code}）", again_body)
+
+
+def final_state_step(tally, case):
     issues = all_issues()
     for title, (assignee, reporter, status) in EXPECTED.items():
         got = find_issue(issues, title)
         if got is None:
-            tally.check("年終 最終狀態", False, f"「{title}」找不到恰好一張", {"titles": [i["title"] for i in issues]})
+            tally.check(case, False, f"「{title}」找不到恰好一張", {"titles": [i["title"] for i in issues]})
             continue
         ok = (got["assignee"], got["reporter"], got["status"]) == (assignee, reporter, status)
-        tally.check("年終 最終狀態", ok,
+        tally.check(case, ok,
                     f"{got['issue_id']} 「{got['title']}」 期待 負責人={NAMES[assignee]} 建立者={NAMES[reporter]} "
-                    f"狀態={STATUS[status]}（實際 {NAMES[got['assignee']]}／{NAMES[got['reporter']]}／"
-                    f"{STATUS[got['status']]}）", got)
+                    f"狀態={STATUS[status]}（實際 {got['assignee']}／{got['reporter']}／{got['status']}）", got)
     dawen = [i["title"] for i in login("u1003").get("/issues/mine").json()]
-    tally.check("年終 最終狀態", not any("壓測" in t for t in dawen), f"陳大文的我的工單不再有壓測：{dawen}",
-                {"titles": dawen})
+    tally.check(case, not any("壓測" in t for t in dawen), f"陳大文的我的工單不再有壓測：{dawen}", {"titles": dawen})
 
 
-def checkout(tally):
-    print("\n======== 情境二：結帳頁（王小明） ========")
+def year_end(tally):
+    print("\n======== 情境一：年終檔期（四次週會） ========")
+    for sub, name, content, exp, expands in MEETINGS:
+        step(tally, f"年終 {name}（{NAMES[sub]} 上傳）", meeting_step, sub, name, content, exp, expands)
+    step(tally, "年終 最終狀態", final_state_step)
+
+
+def checkout_create_step(tally, case, ids):
+    """Uploads and submits the meeting creating the two 結帳頁 issues; adds their ids to `ids`."""
     c = login(CHECKOUT_SUB)
-
-    case = "結帳頁 建立兩張"
-    print(f"\n### {case}")
     status, body = upload(c, CHECKOUT_NAME, CHECKOUT_MEETING)
     judge(tally, case, status, body,
           {"items": [{"action": "create", "title_has": t, "assignee": CHECKOUT_SUB} for t in CHECKOUT_TITLES],
@@ -211,7 +222,6 @@ def checkout(tally):
     if card is not None and card["items"]:
         submit(tally, case, c, body["thread_id"], card)
     mine = c.get("/issues/mine").json()
-    ids = set()
     for title in CHECKOUT_TITLES:
         got = find_issue(mine, title)
         tally.check(case, got is not None and got["assignee"] == CHECKOUT_SUB, f"「{title}」已建立且負責人王小明：{got}",
@@ -219,18 +229,27 @@ def checkout(tally):
         if got is not None:
             ids.add(got["issue_id"])
 
-    # Regression (m13): the same meeting with one character changed has nothing left to do.
-    case = "結帳頁 改一個字再上傳"
-    print(f"\n### {case}")
-    status, body = upload(c, CHECKOUT_NAME, CHECKOUT_CHANGED)
+
+def checkout_changed_step(tally, case):
+    """Regression (m13): the same meeting with one character changed has nothing left to do."""
+    status, body = upload(login(CHECKOUT_SUB), CHECKOUT_NAME, CHECKOUT_CHANGED)
     judge(tally, case, status, body, {"card_null": True, "reply": ALREADY_HANDLED})
 
-    # Regression (S1): a reference contained in several of the caller's titles is not guessed.
-    case = "結帳頁 那張我開始做了"
-    print(f"\n### {case}")
-    status, body = upload(c, CHECKOUT_VAGUE_NAME, CHECKOUT_VAGUE)
+
+def checkout_vague_step(tally, case, ids):
+    """Regression (S1, H23): a reference contained in several of the caller's titles is not guessed, whether or not
+    the model picked an issue per title."""
+    status, body = upload(login(CHECKOUT_SUB), CHECKOUT_VAGUE_NAME, CHECKOUT_VAGUE)
     judge(tally, case, status, body,
           {"items": [{"action": "update", "issue_id": None, "choices": {CHECKOUT_SEEDED, *ids}}], "blocked": []})
+
+
+def checkout(tally):
+    print("\n======== 情境二：結帳頁（王小明） ========")
+    ids = set()
+    step(tally, "結帳頁 建立兩張", checkout_create_step, ids)
+    step(tally, "結帳頁 改一個字再上傳", checkout_changed_step)
+    step(tally, "結帳頁 那張我開始做了", checkout_vague_step, ids)
 
 
 def main():

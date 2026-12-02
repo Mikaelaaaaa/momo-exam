@@ -148,7 +148,16 @@ def test_h15_prompt_asks_the_model_to_flag_the_speaker_taking_the_work_and_not_b
         assert ("自己接下這件事時（例如「我來」「我接手」「本人」「我這邊」「自己負責」），"
                 "assignee_is_speaker 填 true") in system
         assert "assignee 只寫說話者以外被點名的人，沒有就不要寫" in system
-        assert "「幫我」是請別人做，不是說話者自己接，assignee_is_speaker 不要填 true" in system
+
+
+def test_h24_prompt_says_bang_wo_does_not_decide_the_assignee_but_a_taking_phrase_beside_it_does():
+    """「幫我開一張「首頁 banner 換檔」，我自己負責」: 幫我 asks the assistant to file it; 我自己負責 makes the speaker
+    the assignee."""
+    for system in system_prompts():
+        assert "「幫我」只表示請助手代辦開單或修改，不決定負責人" in system
+        assert "同一句另外說了「我自己負責」「我來」「我接手」時 assignee_is_speaker 填 true" in system
+        assert "只有「幫我」而沒說誰負責時不要填" in system
+        assert "「幫我」是請別人做" not in system
 
 
 def test_h15_items_schema_has_the_speaker_flag_defaulting_to_false():

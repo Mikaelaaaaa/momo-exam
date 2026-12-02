@@ -10,7 +10,7 @@ from q2 import audit
 from q2.domain import (ALREADY_HANDLED, MINE_HEADER, NO_ISSUES, NO_ISSUES_TO_CHANGE, NO_ITEMS, NO_MATCH,
                        NOTHING_TO_CHANGE, OTHER_REPLY, OUT_OF_SCOPE, REPORTER_NOTE, STATUS_LABELS, UNKNOWN_PERSON,
                        WHICH_ISSUE, Blocked, CardItem, Fields, IssueChoice, Proposal, ProposedItem, Submission, SubmitResult)
-from q2.resolve import Match, Several, match_issue, resolve_person, said_people, said_subs
+from q2.resolve import Match, Several, compact, match_issue, resolve_person, said_people, said_subs
 from q2.store import digest
 from q2.submit import CLAIMED, all_blocked, apply_submission
 from q2.tools import IssueTools
@@ -152,6 +152,39 @@ def speaker_said(said, subs, me, users):
     if subs == [me]:
         return said
     return f"{users[me]['name']}、{said}"
+
+
+def one_reference_to_pick(candidates, scope, covering):
+    """`candidates` with the updates of one sentence (not one in `covering`, the all_issues sentences) whose issue_ref
+    is the same after removing whitespace, but whose issues differ, merged into one update for the user to pick (H23):
+    the model naming an issue per match of 「結帳頁那張」 is one reference, not one sentence changing several issues.
+    Only a reference match_issue finds in scope is one issue's name; one that names no title (「所有」「全部」) is the
+    model listing the issues of a plural, and its updates stay one per issue.
+    The merged line is the first of them with no issue, match_method "contains" and issue_candidates the issues they
+    named plus the ones match_issue finds for that reference, in scope order."""
+    groups = {}
+    for c in candidates:
+        if c["action"] == "update" and c["issue_id"] is not None and c["issue_ref"] and c["source"] not in covering:
+            groups.setdefault((c["source"], compact(c["issue_ref"])), []).append(c)
+    shared = {key: group for key, group in groups.items()
+              if len({c["issue_id"] for c in group}) > 1 and match_issue(group[0]["issue_ref"], scope) is not None}
+    out, placed = [], set()
+    for c in candidates:
+        key = (c["source"], compact(c["issue_ref"] or ""))
+        if key not in shared or not any(c is member for member in shared[key]):
+            out.append(c)
+        elif key not in placed:
+            placed.add(key)
+            out.append(several_of(shared[key], scope))
+    return out
+
+
+def several_of(group, scope):
+    found = match_issue(group[0]["issue_ref"], scope)
+    matched = found.issues if isinstance(found, Several) else [found.issue] if isinstance(found, Match) else []
+    named = {c["issue_id"] for c in group} | {i["issue_id"] for i in matched}
+    return {**group[0], "issue_id": None, "match_method": "contains", "match_ratio": None,
+            "issue_candidates": [i["issue_id"] for i in scope if i["issue_id"] in named]}
 
 
 def resolve_item(item, kind, sub, scope, users):
@@ -357,7 +390,8 @@ class TaskManager:
             outcome, value = resolve_item(item, state["kind"], state["sub"], scope, self.users)
             (candidates if outcome == "candidate" else blocked).append(value)
         covering = {i["source"] for i in items if i["all_issues"]}
-        named = {c["issue_id"] for c in candidates if c["source"] not in covering and c["issue_id"] is not None}
+        candidates = one_reference_to_pick(candidates, scope, covering)
+        named ={c["issue_id"] for c in candidates if c["source"] not in covering and c["issue_id"] is not None}
         candidates = [c for c in candidates if c["source"] not in covering or c["issue_id"] not in named]
         return {"candidates": candidates, "blocked": blocked}
 
