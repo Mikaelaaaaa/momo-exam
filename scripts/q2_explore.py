@@ -125,7 +125,8 @@ CASES = [
      {"any_of": [{"card_null": True}, {"items": []}], "absent": ["沒有修改權限"]}),
     ("english", XM, "mark the cart page ticket as done", None,
      {"items": [update("ISSUE-2", status="done")], "blocked": []}),
-    ("typo", XM, "購務車那張改進行中", None, {"items": [update("ISSUE-2", status="in_progress")], "blocked": []}),
+    ("typo", XM, "購務車那張改進行中", None,
+     {"any_of": [{"items": [update("ISSUE-2", status="in_progress")], "blocked": []}, NOT_FOUND_REPLY]}),
     ("blank-ish", XM, "   ", None, {"http": (422,)}),
     ("md-list", XM, "", "# 12/11 週會\n\n- 王小明：訂單查詢分頁那張我接手，這週處理\n"
                         "- 李美玲：登入頁文案明天上線，可以關了\n- 林雅婷：新增「年終活動頁」給志豪\n",

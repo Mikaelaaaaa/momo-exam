@@ -10,7 +10,8 @@ from q2 import audit
 from q2.domain import (ALREADY_HANDLED, MINE_HEADER, NO_ISSUES, NO_ISSUES_TO_CHANGE, NO_ITEMS, NO_MATCH,
                        NOTHING_TO_CHANGE, OTHER_REPLY, OUT_OF_SCOPE, REPORTER_NOTE, STATUS_LABELS, UNKNOWN_PERSON,
                        WHICH_ISSUE, Blocked, CardItem, Fields, IssueChoice, Proposal, ProposedItem, Submission, SubmitResult)
-from q2.resolve import Match, Several, compact, match_issue, resolve_person, said_people, said_subs
+from q2.resolve import (Match, Several, compact, match_issue, people_named_in, resolve_person, said_people,
+                        said_subs)
 from q2.store import digest
 from q2.submit import CLAIMED, all_blocked, apply_submission
 from q2.tools import IssueTools
@@ -277,6 +278,11 @@ def resolve_item(item, kind, sub, scope, users):
         return "blocked", schema_blocked(item, "create 缺少 title", "missing_fields")
     if found is None and item["status"] is None:
         item = {**item, "status": "todo"}
+    if found is None and item["assignee"] is None and me is None:
+        # The model sometimes leaves 「開一張…給小明」 unassigned; one roster person in the sentence is who it is for.
+        named = people_named_in(spoken_words(item["source"]), users)
+        if len(named) == 1:
+            item = {**item, "assignee": next(iter(named.values()))}
     several = isinstance(found, Several)
     issue_id = found.issue["issue_id"] if isinstance(found, Match) else None
     said = item["assignee"]

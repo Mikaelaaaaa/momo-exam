@@ -248,6 +248,12 @@ def test_h29_prompt_picks_the_issue_by_meaning_when_the_text_and_the_list_differ
         assert "原文和清單的語言不同（英文、中英夾雜）時，照意思對照清單裡的工單填 issue_id，issue_ref 照原文寫" in system
 
 
+def test_h32_prompt_fills_the_person_a_sentence_names_even_when_it_is_the_speaker():
+    """王小明 saying 「開一張「會員中心改版」給小明」 came back twice in three runs with no assignee."""
+    for system in system_prompts():
+        assert "句中點名的人填進 assignee，即使就是說話者本人" in system
+
+
 def test_h25_prompt_keeps_a_named_assignee_beside_bang_wo_and_quoted_titles_verbatim():
     for system in system_prompts():
         assert "「幫我」也不影響句中其他人名，「幫我開一張…給小明」的 assignee 照填「小明」" in system

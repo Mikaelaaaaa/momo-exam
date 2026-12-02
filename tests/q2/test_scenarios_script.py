@@ -2,7 +2,7 @@
 import httpx
 import pytest
 
-from q2_explore import CASES, Tally, accounts
+from q2_explore import CASES, WHICH_ISSUE, Tally, accounts, evaluate
 from q2_scenarios import step, ticked
 
 
@@ -51,6 +51,23 @@ def test_explore_logs_in_every_account_a_case_sends_as():
     """The C9 cases send as u1004, which main() never logged in (KeyError: 'u1004')."""
     assert {sub for _, sub, _, _, _ in CASES} <= set(accounts())
     assert "u1004" in accounts()
+
+
+def typo_card(issue_id):
+    return {"card": {"items": [{"action": "update", "issue_id": issue_id, "status": {"value": "in_progress"}}],
+                     "blocked_groups": []}, "reply": None}
+
+
+@pytest.mark.parametrize(("body", "want"), [
+    (typo_card("ISSUE-2"), True),
+    ({"card": None, "reply": WHICH_ISSUE + "\nISSUE-1 優惠券折抵"}, True),
+    (typo_card("ISSUE-1"), False),
+    ({"card": None, "reply": "好的"}, False),
+])
+def test_h33_the_typo_case_takes_issue_2_or_a_which_one_reply_with_no_card(body, want):
+    [exp] = [exp for label, _, _, _, exp in CASES if label == "typo"]
+
+    assert all(ok for _, ok in evaluate(200, body, exp)) is want
 
 
 def test_explore_report_prints_the_pass_and_fail_counts(capsys):

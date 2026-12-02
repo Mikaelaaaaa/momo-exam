@@ -48,6 +48,17 @@ def said_subs(said, users):
     return sorted({sub for subs in matches for sub in subs})
 
 
+def people_named_in(text, users):
+    """{sub: the longest of that user's name and aliases appearing in `text`} for every user on the roster `users`
+    whose name or an alias appears in it; {} when none does. An alias two people share names both."""
+    named = {}
+    for sub, user in users.items():
+        found = [said for said in [user["name"], *user["aliases"]] if said in text]
+        if found:
+            named[sub] = max(found, key=len)
+    return named
+
+
 def compact(text):
     return "".join(text.split())
 

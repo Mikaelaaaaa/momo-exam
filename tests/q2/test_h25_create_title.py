@@ -72,6 +72,44 @@ def test_h27_a_whole_sentence_title_in_a_meeting_leaves_an_empty_create_not_a_re
     assert (item.action, item.fields.title) == ("create", "")
 
 
+@pytest.mark.parametrize("kind", ["request", "meeting"])
+def test_h32_a_create_the_model_left_unassigned_takes_the_one_person_its_sentence_names(tmp_path, kind):
+    """「開一張「會員中心改版」給小明」 came back twice in three runs with no assignee though 小明 is on the roster."""
+    text = "林雅婷：開一張「會員中心改版」給小明"
+    proposal = propose(tmp_path, kind, text, [{"action": "create", "title": "會員中心改版", "source": text}])
+
+    [item] = proposal.items
+    assert (item.fields.assignee, item.assignee_said) == ("u1001", "小明")
+    assert proposal.blocked == []
+
+
+@pytest.mark.parametrize("text", ["林雅婷：開一張「會員中心改版」給美玲跟大文", "林雅婷：開一張「會員中心改版」",
+                                  "林雅婷：開一張「會員中心改版」給阿凱"])
+def test_h32_a_create_naming_no_one_or_several_people_stays_unassigned(tmp_path, text):
+    proposal = propose(tmp_path, "meeting", text, [{"action": "create", "title": "會員中心改版", "source": text}])
+
+    [item] = proposal.items
+    assert (item.fields.assignee, item.assignee_said, item.assignee_candidates) == (None, None, None)
+    assert proposal.blocked == []
+
+
+def test_h32_the_sentences_speaker_is_not_a_person_it_names(tmp_path):
+    text = "王小明：開一張「會員中心改版」"
+    proposal = propose(tmp_path, "meeting", text, [{"action": "create", "title": "會員中心改版", "source": text}])
+
+    [item] = proposal.items
+    assert item.fields.assignee is None
+
+
+def test_h32_an_update_the_model_left_unassigned_keeps_its_assignee(tmp_path):
+    text = "林雅婷：訂單查詢頁分頁那張小明說做完了"
+    proposal = propose(tmp_path, "meeting", text, [{"action": "update", "issue_ref": "訂單查詢頁分頁", "status": "done",
+                                                   "source": text}])
+
+    [item] = proposal.items
+    assert (item.issue_id, item.fields.assignee, item.fields.status) == ("ISSUE-10", "u1004", "done")
+
+
 def test_h25_the_title_is_judged_on_the_sentence_without_its_speaker():
     assert spoken_title("林雅婷", "林雅婷：要做訂單匯出 CSV", USERS) == ""
 

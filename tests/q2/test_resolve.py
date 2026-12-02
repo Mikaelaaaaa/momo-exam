@@ -4,7 +4,8 @@ import json
 import pytest
 
 from q2.domain import load_users
-from q2.resolve import MATCH_THRESHOLD, THAT_ONE, Several, match_issue, resolve_person, said_names, said_people, said_subs
+from q2.resolve import (MATCH_THRESHOLD, THAT_ONE, Several, match_issue, people_named_in, resolve_person, said_names,
+                        said_people, said_subs)
 
 from q2_paths import SEED
 
@@ -100,6 +101,21 @@ def test_said_subs_keeps_a_name_with_a_separator_in_it_as_one_person(unusual_nam
 ])
 def test_said_names_splits_on_every_separator(said, names):
     assert said_names(said) == names
+
+
+@pytest.mark.parametrize(("text", "named"), [
+    ("開一張「會員中心改版」給小明", {"u1001": "小明"}),
+    ("開一張「會員中心改版」給王小明", {"u1001": "王小明"}),
+    ("開一張「會員中心改版」給美玲跟大文", {"u1002": "美玲", "u1003": "大文"}),
+    ("開一張「會員中心改版」", {}),
+    ("開一張「會員中心改版」給阿凱", {}),
+])
+def test_h32_people_named_in_finds_each_roster_name_or_alias_in_the_text(users, text, named):
+    assert people_named_in(text, users) == named
+
+
+def test_h32_an_alias_two_people_share_names_both(two_xiaoming):
+    assert people_named_in("開一張「會員中心改版」給小明", two_xiaoming) == {"u1001": "小明", "u1006": "小明"}
 
 
 def test_match_issue_by_id():
