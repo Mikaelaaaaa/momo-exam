@@ -1,5 +1,10 @@
-# Template only. Replace the REPLACE_ME values out of band (sealed-secrets, sops, kubectl create secret),
-# never commit real keys here.
+# Template only: the REPLACE_ME values are placeholders and this Secret is not applied as is.
+# In production create the Secret out of band, either with
+#   kubectl create secret generic meeting-agent-secrets \
+#     --from-literal=JWT_SECRET="$(python3 -c 'import secrets; print(secrets.token_hex(32))')" \
+#     --from-literal=GATEWAY_API_KEY=<the LLM Gateway key>
+# or through an external secret manager (External Secrets Operator, sealed-secrets, sops).
+# Never commit real values to this file.
 apiVersion: v1
 kind: Secret
 metadata:
