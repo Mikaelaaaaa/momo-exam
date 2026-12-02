@@ -62,7 +62,7 @@ def test_alg_none_rejected():
         verify_token(token, SECRET)
 
 
-@pytest.mark.parametrize("missing", ["sub", "exp", "aud"])
+@pytest.mark.parametrize("missing", ["sub", "exp", "aud", "dept", "roles"])
 def test_missing_required_claim_rejected(missing):
     payload = claims()
     del payload[missing]

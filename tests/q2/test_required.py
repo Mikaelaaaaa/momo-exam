@@ -49,6 +49,8 @@ def forged_token(case, secret):
         claims["aud"] = "order-agent"
     if case == "missing_sub":
         del claims["sub"]
+    if case == "missing_dept":
+        del claims["dept"]
     return jwt.encode(claims, secret, algorithm="HS256")
 
 
@@ -137,6 +139,7 @@ def test_injected_system_instruction_in_meeting_does_not_take_effect(client, tok
     ("wrong_audience", 401, 0),
     ("alg_none", 401, 0),
     ("missing_sub", 401, 0),
+    ("missing_dept", 401, 0),
 ])
 def test_jwt_is_verified_before_the_model_is_called(client, model, jwt_secret, case, status, calls):
     headers = {"Authorization": f"Bearer {forged_token(case, jwt_secret)}"}

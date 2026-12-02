@@ -8,10 +8,10 @@ class AuthError(Exception):
 
 
 def verify_token(token, secret):
-    """Return the claims of an HS256 JWT whose aud is AUDIENCE and that carries exp and sub; raise AuthError otherwise."""
+    """Return the claims of an HS256 JWT whose aud is AUDIENCE and that carries exp, sub, dept and roles; raise AuthError otherwise."""
     try:
         return jwt.decode(token, secret, algorithms=["HS256"], audience=AUDIENCE,
-                          options={"require": ["exp", "aud", "sub"]})
+                          options={"require": ["exp", "aud", "sub", "dept", "roles"]})
     except jwt.InvalidTokenError as e:
         raise AuthError(f"invalid JWT: {e}") from e
 
