@@ -130,6 +130,31 @@ def test_h23_one_reference_the_model_answered_with_two_picked_issues_is_one_line
     assert [c.issue_id for c in item.issue_candidates] == ["ISSUE-1", "ISSUE-13", "ISSUE-14"]
 
 
+@pytest.mark.parametrize(("kind", "text"), [("meeting", SOURCE), ("request", "結帳頁那張我開始做了")])
+def test_h34_one_issue_the_model_picked_for_a_reference_in_several_titles_is_a_line_to_pick(tmp_path, store, kind,
+                                                                                         text):
+    """The model answered 「結帳頁那張我開始做了」 with ISSUE-1 alone, already in progress, so the card had only a
+    no_change line. 結帳頁 is in three of the caller's titles; the user picks, not the model."""
+    items = [{**STARTED, "issue_ref": "結帳頁那張", "issue_id": "ISSUE-1", "source": text}]
+
+    proposal = manager_of(tmp_path, store, items).propose("t1", "u1001", kind, text)
+
+    assert proposal.blocked == []
+    [item] = proposal.items
+    assert (item.action, item.issue_id, item.match_method) == ("update", None, "contains")
+    assert [c.issue_id for c in item.issue_candidates] == ["ISSUE-1", "ISSUE-13", "ISSUE-14"]
+
+
+@pytest.mark.parametrize("ref", ["結帳頁 UI", "結帳頁UI改版", "ISSUE-13", "the checkout UI redesign"])
+def test_h34_one_picked_issue_whose_reference_is_one_issue_or_no_title_stays_picked(tmp_path, store, ref):
+    items = [{**STARTED, "issue_ref": ref, "issue_id": "ISSUE-13"}]
+
+    proposal = manager_of(tmp_path, store, items).propose("t1", "u1001", "meeting", SOURCE)
+
+    [item] = proposal.items
+    assert (item.issue_id, item.issue_candidates) == ("ISSUE-13", None)
+
+
 def test_h23_two_different_references_in_one_sentence_stay_two_updates(tmp_path, store):
     """「優惠券那張結掉，購物車那張改成進行中」 changes two issues."""
     source = "王小明：優惠券那張結掉，購物車那張改成進行中。"

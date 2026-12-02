@@ -110,6 +110,14 @@ CASES = [
     # Regression (blind D1/C6, H19): 我自己 was looked up in the roster and blocked 找不到這個人.
     ("create-me-myself", XM, "幫我開一張「首頁 banner 換檔」，我自己負責", None,
      {"items": [{"action": "create", "title_has": "banner", "assignee": XM}], "blocked": []}),
+    # Regression (blind C6, H35), three runs: after H32 the line came back with no assignee and no speaker flag.
+    *[(f"create-me-myself-{n}", XM, "幫我開一張「竄改測試」，我自己負責", None,
+       {"items": [{"action": "create", "title": "竄改測試", "assignee": XM}], "blocked": []})
+      for n in range(1, H25_REPEATS + 1)],
+    # Regression (blind S2-2, H34): the model picked the one 搜尋 issue already in progress and the card had only
+    # no_change; 搜尋 is in two of 陳大文's titles, so he picks.
+    ("several-picked-one", DW, "搜尋那張我開始做了", None,
+     {"items": [update(None, choices={"ISSUE-4", "ISSUE-5"})], "blocked": []}),
     # Regression (blind C9, H25), three runs each: the model made the title 「會員中心改版開發票機」 and dropped 給小明.
     *[(f"create-for-xm-bang-wo-{n}", YT, "幫我開一張「會員中心改版」給小明", None, MEMBER_CENTER_FOR_XM)
       for n in range(1, H25_REPEATS + 1)],

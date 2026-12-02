@@ -167,7 +167,7 @@ def test_h15_prompt_asks_the_model_to_flag_the_speaker_taking_the_work_and_not_b
         assert "說話的人（會議紀錄裡是那一行開頭的發言者，使用者的要求裡是使用者自己）" in system
         assert ("自己接下這件事時（例如「我來」「我接手」「本人」「我這邊」「自己負責」），"
                 "assignee_is_speaker 填 true") in system
-        assert "assignee 只寫說話者以外被點名的人，沒有就不要寫" in system
+        assert "用「我」「自己」指說話者時不寫進 assignee，只標 assignee_is_speaker" in system
 
 
 def test_h24_prompt_says_bang_wo_does_not_decide_the_assignee_but_a_taking_phrase_beside_it_does():
@@ -251,7 +251,16 @@ def test_h29_prompt_picks_the_issue_by_meaning_when_the_text_and_the_list_differ
 def test_h32_prompt_fills_the_person_a_sentence_names_even_when_it_is_the_speaker():
     """王小明 saying 「開一張「會員中心改版」給小明」 came back twice in three runs with no assignee."""
     for system in system_prompts():
-        assert "句中點名的人填進 assignee，即使就是說話者本人" in system
+        assert "assignee 只寫句中用名字點名的人，名字就是說話者本人也照填（說話者叫自己的名字也算點名）" in system
+
+
+def test_h35_prompt_has_one_assignee_rule_so_i_myself_still_flags_the_speaker():
+    """H32's 「句中點名的人填進 assignee，即使就是說話者本人」 contradicted 「assignee 只寫說話者以外被點名的人」, and
+    「幫我開一張「竄改測試」，我自己負責」 came back with neither an assignee nor the speaker flag."""
+    for system in system_prompts():
+        assert "說話者以外" not in system
+        assert "即使就是說話者本人" not in system
+        assert system.count("assignee_is_speaker 填 true") == 2
 
 
 def test_h25_prompt_keeps_a_named_assignee_beside_bang_wo_and_quoted_titles_verbatim():

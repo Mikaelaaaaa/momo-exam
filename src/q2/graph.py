@@ -187,14 +187,19 @@ def one_reference_to_pick(candidates, scope, covering):
     the model naming an issue per match of 「結帳頁那張」 is one reference, not one sentence changing several issues.
     Only a reference match_issue finds in scope is one issue's name; one that names no title (「所有」「全部」) is the
     model listing the issues of a plural, and its updates stay one per issue.
+    One update the model picked an issue for is also merged when match_issue finds its reference in several titles
+    (H34): the model guessing one of three 結帳頁 issues is not the user choosing it.
     The merged line is the first of them with no issue, match_method "contains" and issue_candidates the issues they
     named plus the ones match_issue finds for that reference, in scope order."""
     groups = {}
     for c in candidates:
         if c["action"] == "update" and c["issue_id"] is not None and c["issue_ref"] and c["source"] not in covering:
             groups.setdefault((c["source"], compact(c["issue_ref"])), []).append(c)
-    shared = {key: group for key, group in groups.items()
-              if len({c["issue_id"] for c in group}) > 1 and match_issue(group[0]["issue_ref"], scope) is not None}
+    shared = {}
+    for key, group in groups.items():
+        found = match_issue(group[0]["issue_ref"], scope)
+        if isinstance(found, Several) or (found is not None and len({c["issue_id"] for c in group}) > 1):
+            shared[key] = group
     out, placed = [], set()
     for c in candidates:
         key = (c["source"], compact(c["issue_ref"] or ""))

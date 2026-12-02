@@ -110,6 +110,22 @@ def test_h32_an_update_the_model_left_unassigned_keeps_its_assignee(tmp_path):
     assert (item.issue_id, item.fields.assignee, item.fields.status) == ("ISSUE-10", "u1004", "done")
 
 
+@pytest.mark.parametrize(("kind", "text", "speaker"), [
+    ("request", "幫我開一張「竄改測試」，我自己負責", "u1004"),
+    ("meeting", "王小明：開一張「竄改測試」，我自己負責", "u1001"),
+    ("request", "幫我開一張「竄改測試」給小明看，我自己負責", "u1004"),
+])
+@pytest.mark.parametrize("said", [None, "我自己"])
+def test_h35_a_create_flagged_as_the_speakers_is_the_speakers_whoever_else_the_sentence_names(tmp_path, kind, text,
+                                                                                             speaker, said):
+    item = {"action": "create", "title": "竄改測試", "assignee_is_speaker": True, "source": text}
+    proposal = propose(tmp_path, kind, text, [item if said is None else {**item, "assignee": said}])
+
+    assert proposal.blocked == []
+    [line] = proposal.items
+    assert (line.fields.assignee, line.assignee_candidates) == (speaker, None)
+
+
 def test_h25_the_title_is_judged_on_the_sentence_without_its_speaker():
     assert spoken_title("林雅婷", "林雅婷：要做訂單匯出 CSV", USERS) == ""
 
