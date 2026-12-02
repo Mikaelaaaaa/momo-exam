@@ -30,6 +30,10 @@ def digest(obj):
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def update_digest(issue_id, changes):
+    return digest({"action": "update", "issue_id": issue_id, "fields": changes})
+
+
 class IssueStore:
     """Mock ticket system on SQLite. Every write carries an idempotency key, so a retry returns the first result."""
 
@@ -91,6 +95,18 @@ class IssueStore:
             elif row["digest"] != content_digest:
                 raise AlreadyClaimed(thread_id)
 
+    def claimed_digest(self, thread_id):
+        """Digest of the submission that claimed `thread_id`, or None when it was never claimed."""
+        with self.lock:
+            row = self.conn.execute("SELECT digest FROM claims WHERE thread_id = ?", (thread_id,)).fetchone()
+        return None if row is None else row["digest"]
+
+    def replayed_update(self, issue_id, changes, idem_key):
+        """The row a stored update under `idem_key` returned, or None when the key is unused. Raises ReplayConflict
+        when the key was used for other content."""
+        with self.lock:
+            return self._replayed(idem_key, update_digest(issue_id, changes))
+
     def _replayed(self, idem_key, content_digest):
         row = self.conn.execute("SELECT issue_id, digest FROM writes WHERE idem_key = ?", (idem_key,)).fetchone()
         if row is None:
@@ -117,7 +133,7 @@ class IssueStore:
         unknown = set(changes) - set(EDITABLE)
         if unknown:
             raise ValueError(f"不能修改的欄位：{sorted(unknown)}")
-        content = digest({"action": "update", "issue_id": issue_id, "fields": changes})
+        content = update_digest(issue_id, changes)
         with self.lock, self.conn:
             done = self._replayed(idem_key, content)
             if done is not None:

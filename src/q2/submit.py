@@ -5,6 +5,14 @@ from q2.store import STATUSES, AlreadyClaimed, IssueNotFound, ReplayConflict, Ve
 from q2.tools import PermissionDenied
 
 TITLE_MAX = 200
+CLAIMED = "這張卡已在送出中或已送出"
+
+
+def all_blocked(lines, reason):
+    """SubmitResult "submitted" with each (index, issue_id) of `lines` blocked for `reason`. Writes nothing."""
+    return SubmitResult(status="submitted", results=[
+        _result(index, issue_id, "blocked", reason=reason) for index, issue_id in lines])
+
 
 def apply_submission(proposal, submission, tools, users, thread_id):
     """Recheck every submitted line and write the enabled ones that pass. Returns a SubmitResult with status "submitted".
@@ -27,8 +35,7 @@ def apply_submission(proposal, submission, tools, users, thread_id):
     try:
         tools.store.claim(thread_id, digest(submission.model_dump(mode="json")))
     except AlreadyClaimed:
-        return SubmitResult(status="submitted", results=[
-            _result(line.index, line.issue_id, "blocked", reason="這張卡已在送出中或已送出") for line in submission.items])
+        return all_blocked([(line.index, line.issue_id) for line in submission.items], CLAIMED)
     card = {item.index: item for item in proposal.items}
     seen = set()
     results = []

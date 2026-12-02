@@ -1,11 +1,12 @@
 import sqlite3
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from langgraph.checkpoint.sqlite import SqliteSaver
 
-from q2.domain import CardItem, Fields, Proposal, SubmittedItem, Submission
+from q2.domain import CardItem, Fields, Proposal, SubmitResult, SubmittedItem, Submission
 from q2.graph import TaskManager
 from q2.store import IssueStore
 from q2.submit import apply_submission
@@ -338,19 +339,96 @@ def test_same_thread_twice_with_updates_writes_once(store, tools, users):
     assert store.get("ISSUE-1")["version"] == 2
 
 
-def test_concurrent_submits_of_one_card_write_one_set(store, users):
-    proposal = creates_card()
-    tools = IssueTools(SlowCreate(store), "u1001")
-    edited = send_all(proposal, {0: {"title": "結帳頁加上手機條碼欄位"}})
+def slow_manager(tmp_path, model, users, store):
+    conn = sqlite3.connect(tmp_path / "slow-checkpoints.db", check_same_thread=False)
+    return TaskManager(model, SlowCreate(store), users, SqliteSaver(conn))
+
+
+def submit_after(barrier, tm, submission):
+    barrier.wait()
+    return tm.submit(THREAD, submission)
+
+
+def cancel_after(delay, tm):
+    time.sleep(delay)
+    return tm.cancel(THREAD)
+
+
+def test_concurrent_submits_of_one_card_write_one_set(tmp_path, model, users, store):
+    tm = slow_manager(tmp_path, model, users, store)
+    proposal = tm.propose(THREAD, "u1001", "meeting", meeting("m1-weekly"))
+    edited = send_all(proposal, {3: {"title": "訂單匯出 Excel"}})
+    barrier = threading.Barrier(2)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        runs = [pool.submit(apply_submission, proposal, s, tools, users, THREAD) for s in (send_all(proposal), edited)]
+        runs = [pool.submit(submit_after, barrier, tm, s) for s in (send_all(proposal), edited)]
         results = [run.result() for run in runs]
 
-    outcomes = sorted([r.outcome for r in result.results] for result in results)
-    assert outcomes == [["blocked", "blocked"], ["written", "written"]]
-    loser = next(result for result in results if result.results[0].outcome == "blocked")
-    assert all(r.reason == "這張卡已在送出中或已送出" for r in loser.results)
+    assert results[0] == results[1]
+    assert results[0] == SubmitResult.model_validate(tm.card(THREAD)["result"])
+    assert [r.outcome for r in results[0].results] == ["written"] * 4
     assert len(store.all()) == 14
+
+
+def test_cancel_during_a_submit_agrees_with_the_card(tmp_path, model, users, store):
+    tm = slow_manager(tmp_path, model, users, store)
+    proposal = tm.propose(THREAD, "u1001", "meeting", meeting("m1-weekly"))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        submitted = pool.submit(tm.submit, THREAD, send_all(proposal))
+        cancelled = pool.submit(cancel_after, 0.05, tm)
+        results = [submitted.result(), cancelled.result()]
+
+    assert results[1] == results[0]
+    assert results[0].status == tm.card(THREAD)["status"] == "submitted"
+    assert len(store.all()) == 14
+
+
+def crashed_midway(tmp_path, model, users, store):
+    """Propose m1-weekly and submit it through a store that dies on the second create, after both updates and the
+    first create were written. Returns the card and a TaskManager restarted on the same checkpoint connection."""
+    conn = sqlite3.connect(tmp_path / "crash-checkpoints.db", check_same_thread=False)
+    crashing = TaskManager(model, CrashAfterFirstCreate(store), users, SqliteSaver(conn))
+    proposal = crashing.propose(THREAD, "u1001", "meeting", meeting("m1-weekly"))
+    with pytest.raises(RuntimeError):
+        crashing.submit(THREAD, send_all(proposal))
+    assert len(store.all()) == 13
+    return proposal, TaskManager(model, store, users, SqliteSaver(conn))
+
+
+def test_cancel_after_crash_midway_writes_nothing(tmp_path, model, users, store):
+    proposal, tm = crashed_midway(tmp_path, model, users, store)
+    before = store.all()
+
+    result = tm.cancel(THREAD)
+
+    assert [(r.index, r.outcome, r.reason) for r in result.results] == [
+        (item.index, "blocked", "已在送出中") for item in proposal.items]
+    assert store.all() == before
+    assert "訂單匯出 CSV" not in titles(store)
+
+
+@pytest.mark.parametrize("change", [{"enabled": False}, {"title": "訂單匯出 Excel"}])
+def test_changed_resubmit_after_crash_midway_writes_nothing(tmp_path, model, users, store, change):
+    proposal, tm = crashed_midway(tmp_path, model, users, store)
+    before = store.all()
+
+    result = tm.submit(THREAD, send_all(proposal, {3: change}))
+
+    assert [(r.outcome, r.reason) for r in result.results] == [("blocked", "這張卡已在送出中或已送出")] * 4
+    assert store.all() == before
+    assert tm.card(THREAD)["status"] == "open"
+
+
+def test_same_resubmit_after_crash_midway_finishes(tmp_path, model, users, store):
+    proposal, tm = crashed_midway(tmp_path, model, users, store)
+    tm.submit(THREAD, send_all(proposal, {3: {"enabled": False}}))
+
+    result = tm.submit(THREAD, send_all(proposal))
+
+    assert [r.outcome for r in result.results] == ["written"] * 4
+    assert len(store.all()) == 14
+    assert titles(store).count("結帳頁加上發票載具欄位") == 1
+    assert titles(store).count("訂單匯出 CSV") == 1
+    assert tm.card(THREAD)["status"] == "submitted"
 
 
 def test_store_error_marks_line_failed_with_error_type(store, users):

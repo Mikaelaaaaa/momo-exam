@@ -170,9 +170,9 @@ def test_flow_a_create_without_title_is_blocked_and_others_stay(store, checkpoin
 
 
 @pytest.mark.parametrize(("bad", "shown", "named"), [
-    ({"action": "update", "issue_id": 123, "status": "done", "source": "改 123"}, (None, "改 123"), "123"),
-    ({"action": "update", "issue_id": "ISSUE-1", "status": "done", "source": 456}, ("ISSUE-1", ""), "456"),
-    ({"action": "update", "issue_id": "ISSUE-1", "status": "done", "source": None}, ("ISSUE-1", ""), "None"),
+    ({"action": "update", "issue_id": 123, "status": "done", "source": "改 123"}, (None, "改 123"), "issue_id"),
+    ({"action": "update", "issue_id": "ISSUE-1", "status": "done", "source": 456}, ("ISSUE-1", ""), "source"),
+    ({"action": "update", "issue_id": "ISSUE-1", "status": "done", "source": None}, ("ISSUE-1", ""), "source"),
 ])
 def test_wrong_typed_issue_id_or_source_is_blocked_and_others_stay(store, checkpointer, bad, shown, named):
     proposal = manager(FakeModel([bad, VALID_CREATE]), store, checkpointer).propose(
@@ -193,6 +193,44 @@ def test_title_only_update_without_a_match_is_blocked_not_created(store, checkpo
 
     assert [(i.action, i.fields.title) for i in proposal.items] == [("create", VALID_CREATE["title"])]
     assert [(b.issue_id, b.reason, b.source) for b in proposal.blocked] == [(None, "找不到對應的工單", "某句話")]
+
+
+def test_blocked_reasons_never_repeat_what_the_model_wrote(store, checkpointer):
+    sentence = "王小明說客戶張三的身分證 A123456789 要在週五前處理"
+    model = RawModel([sentence,
+                      {"action": "create", "title": "新單", "assignee": "u1001", "status": sentence, "source": "s"},
+                      {"action": "create", "title": "新單", "assignee": sentence, "status": "todo", "source": "s"},
+                      VALID_CREATE])
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", "任何紀錄")
+
+    assert [i.fields.title for i in proposal.items] == [VALID_CREATE["title"]]
+    reasons = [b.reason for b in proposal.blocked]
+    assert len(reasons) == 3
+    assert [sentence in r for r in reasons] == [False, False, False]
+    assert "不是物件" in reasons[0]
+    assert "status" in reasons[1]
+    assert "assignee" in reasons[2]
+
+
+def test_second_line_for_an_issue_already_on_the_card_is_blocked(store, checkpointer):
+    model = FakeModel([{"action": "update", "issue_id": "ISSUE-2", "status": "in_progress", "source": "s1"},
+                       {"action": "update", "title": "購物車頁載入過慢", "assignee": "u1002", "source": "s2"},
+                       VALID_CREATE])
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", "任何紀錄")
+
+    assert [(i.index, i.issue_id) for i in proposal.items] == [(0, "ISSUE-2"), (1, None)]
+    assert proposal.items[0].fields.assignee == "u1001"
+    assert [(b.issue_id, b.reason, b.source) for b in proposal.blocked] == [
+        ("ISSUE-2", "與第 0 筆是同一張工單", "s2")]
+
+
+def test_update_with_nothing_to_change_is_blocked(store, checkpointer):
+    model = FakeModel([{"action": "update", "issue_id": "ISSUE-3", "source": "提到 ISSUE-3"}, VALID_CREATE])
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", "任何紀錄")
+
+    assert [(i.index, i.action) for i in proposal.items] == [(0, "create")]
+    assert [(b.issue_id, b.reason, b.source) for b in proposal.blocked] == [
+        ("ISSUE-3", "沒有要改的欄位", "提到 ISSUE-3")]
 
 
 def test_title_only_update_matching_someone_elses_issue_is_blocked(store, checkpointer):
@@ -258,7 +296,7 @@ def test_nonexistent_issue_reads_the_same_as_out_of_scope(store, checkpointer):
 
 
 @pytest.mark.parametrize(("item", "detail"), [
-    ({"action": "create", "title": "新單", "assignee": "u9999", "status": "todo", "source": "s"}, "u9999"),
+    ({"action": "create", "title": "新單", "assignee": "u9999", "status": "todo", "source": "s"}, "assignee"),
     ({"action": "create", "title": "新單", "assignee": "u1001", "source": "s"}, "status"),
     ({"action": "create", "title": "新單", "assignee": "u1001", "status": "closed", "source": "s"}, "status"),
     ({"action": "update", "status": "done", "source": "s"}, "issue_id"),

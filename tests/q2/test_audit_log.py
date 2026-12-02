@@ -54,6 +54,20 @@ class SlowModel(MockModel):
         return super().extract(text)
 
 
+MODEL_SENTENCE = "王小明說客戶張三的身分證 A123456789 要在週五前處理"
+
+
+class EchoingModel:
+    """Puts a meeting sentence where an item, a status and an assignee belong, so every item is blocked."""
+
+    alias = "echo"
+
+    def extract(self, text):
+        return [MODEL_SENTENCE,
+                {"action": "create", "title": "新單", "assignee": "u1001", "status": MODEL_SENTENCE, "source": "s"},
+                {"action": "create", "title": "新單", "assignee": MODEL_SENTENCE, "status": "todo", "source": "s"}]
+
+
 @stub_router.post("/paste")
 def stub_paste(request: Request):
     audit.add_model_usage(1, 42)
@@ -245,6 +259,17 @@ def test_request_with_nothing_noted_still_gets_a_line(client, audit_log):
     assert entry["sub"] is None
     assert entry["thread_id"] is None
     assert entry["model_calls"] == 0
+
+
+def test_blocked_reasons_in_the_log_never_hold_what_the_model_wrote(settings, tokens, audit_log):
+    app = create_app(dataclasses.replace(settings, model=EchoingModel()))
+    with TestClient(app) as c:
+        response = c.post("/meetings", json={"text": "任何紀錄"}, headers=tokens.headers("u1001"))
+    assert response.status_code == 201, response.text
+
+    [entry] = entries_for(audit_log, "/meetings")
+    assert len(entry["blocked"]) == 3
+    assert [line for line in lines(audit_log) if MODEL_SENTENCE in line] == []
 
 
 def test_log_never_holds_jwt_gateway_key_meeting_text_or_source_sentence(client, tokens, settings, audit_log):
