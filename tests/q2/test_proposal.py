@@ -103,7 +103,7 @@ def test_blocked_kinds_table_is_the_inbox_table_in_the_code_order():
         "no_permission": ("沒有修改權限", "系統判斷"),
         "issue_not_found": ("找不到對應的工單", "系統比對"),
         "person_not_found": ("找不到這個人", "系統比對"),
-        "missing_fields": ("資訊不完整（缺負責人或狀態）", "模型解析"),
+        "missing_fields": ("資訊不完整（缺標題或沒說是哪張工單）", "模型解析"),
         "invalid_value": ("內容不符規定（狀態不在選項內、標題空白或過長）", "模型解析"),
         "duplicate": ("同一張工單重複出現", "系統判斷"),
         "no_change": ("沒有要修改的內容", "系統判斷"),

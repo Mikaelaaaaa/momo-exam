@@ -262,7 +262,7 @@ def test_blocked_groups_follow_the_fixed_code_order_with_sources_in_card_order()
         ("missing_fields", ["s4", "s9"]), ("invalid_value", ["s6"]), ("duplicate", ["s2"]), ("no_change", ["s1"])]
     assert [(g["label"], g["source_tag"]) for g in groups] == [
         ("沒有修改權限", "系統判斷"), ("找不到對應的工單", "系統比對"), ("找不到這個人", "系統比對"),
-        ("資訊不完整（缺負責人或狀態）", "模型解析"), ("內容不符規定（狀態不在選項內、標題空白或過長）", "模型解析"),
+        ("資訊不完整（缺標題或沒說是哪張工單）", "模型解析"), ("內容不符規定（狀態不在選項內、標題空白或過長）", "模型解析"),
         ("同一張工單重複出現", "系統判斷"), ("沒有要修改的內容", "系統判斷")]
     assert "audit-only" not in str(groups)
 
