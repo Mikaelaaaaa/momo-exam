@@ -43,11 +43,20 @@ uv run python -m q1.cli confirm --customer C001 <確認碼>
 ### 本機跑
 
 ```bash
-uv run python scripts/q2_seed_passwords.py   # 只跑一次：產生 src/q2/seed/passwords.json，明文密碼只印這一次
 export JWT_SECRET=$(python3 -c "import secrets; print(secrets.token_hex(32))")
 export GATEWAY_API_KEY=dummy MODEL=mock MOCK_FIXTURES=tests/fixtures/q2 DATA_DIR=./q2-data
 export COOKIE_SECURE=0                        # 本機是 http；沒設或設成其他值時 cookie 只走 https
 PYTHONPATH=src uv run uvicorn --factory q2.api:app_from_env --port 8000
 ```
 
-打開 http://localhost:8000 ，用 `u1001`–`u1005` 加上面印出的密碼登入。
+打開 http://localhost:8000 登入。repo 裡的 `src/q2/seed/passwords.json` 是展示用帳號，只存雜湊：
+
+| 帳號 | 名字 | 展示密碼 |
+|---|---|---|
+| u1001 | 王小明 | demo1001 |
+| u1002 | 李美玲 | demo1002 |
+| u1003 | 陳大文 | demo1003 |
+| u1004 | 林雅婷 | demo1004 |
+| u1005 | 張志豪 | demo1005 |
+
+正式環境不要用展示密碼：`PYTHONPATH=src uv run python scripts/q2_seed_passwords.py` 會產生隨機密碼、覆寫 passwords.json，明文只印這一次。
