@@ -6,8 +6,23 @@ AUDIENCE = "meeting-agent"
 SESSION_COOKIE = "q2_session"
 
 
+# Why a token was refused, for the audit line. Subclasses come before their base (InvalidSignatureError is a
+# DecodeError).
+REJECTIONS = ((jwt.ExpiredSignatureError, "expired"), (jwt.InvalidSignatureError, "bad_signature"),
+              (jwt.InvalidAudienceError, "bad_audience"), (jwt.MissingRequiredClaimError, "missing_claim"),
+              (jwt.InvalidAlgorithmError, "bad_alg"), (jwt.DecodeError, "malformed"))
+
+
 class AuthError(Exception):
-    pass
+    """`kind` names why the token was refused: a REJECTIONS kind, or the PyJWT error's class name for the rest."""
+
+    def __init__(self, kind):
+        super().__init__(f"invalid JWT: {kind}")
+        self.kind = kind
+
+
+def rejection(error):
+    return next((kind for cls, kind in REJECTIONS if isinstance(error, cls)), type(error).__name__)
 
 
 def verify_token(token, secret):
@@ -16,7 +31,7 @@ def verify_token(token, secret):
         return jwt.decode(token, secret, algorithms=["HS256"], audience=AUDIENCE,
                           options={"require": ["exp", "aud", "sub", "dept", "roles"]})
     except jwt.InvalidTokenError as e:
-        raise AuthError(f"invalid JWT: {e}") from e
+        raise AuthError(rejection(e)) from e
 
 
 def issue_token(user, secret, now, ttl_seconds=3600):

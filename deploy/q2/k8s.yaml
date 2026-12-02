@@ -71,6 +71,8 @@ spec:
               value: https://llm-gateway.example.internal/v1
             - name: MODEL_NAME
               value: gpt-4o-mini
+            - name: MODEL_TEMPERATURE
+              value: "0"
             - name: MODEL
               value: gateway
             - name: DATA_DIR

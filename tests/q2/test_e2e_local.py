@@ -28,11 +28,12 @@ STARTUP_SECONDS = 30
 M5_TEXT = "王小明：搜尋結果排序改版那張改成已完成。"
 NO_FIXTURE_TEXT = "這段會議紀錄沒有對應的 fixture"
 FLOW_B_CREATE_TEXT = "幫我開一張新單：結帳頁加上發票載具欄位"
-OUT_OF_SCOPE = "這張工單不在你的範圍"
+NO_MATCH = "找不到對應的工單"
 ALL_ISSUES = "只能改你負責或建立的工單"
 UNKNOWN_PERSON = "找不到這個人"
 OTHER_REPLY = "我可以幫你整理會議紀錄的待辦、修改你負責或建立的工單，或開一張新工單。貼上會議紀錄，或直接說要改哪一張。"
 NO_ITEMS = "這段內容裡沒有找到待辦。"
+ALREADY_HANDLED = "這份紀錄的待辦都已經處理過了"
 MAX_CHAT_CHARS = 20000
 M1_COUPON = "王小明：優惠券折抵算錯那張修好了，可以結了。"
 M1_CART = "王小明：購物車那個載入很慢的，這週開始做。"
@@ -46,7 +47,7 @@ INVOICE_REQUEST = "把發票載具那張改成進行中"
 CART_WITHDRAW = "購物車頁載入過慢那張先撤掉"
 STATUS_TO_PICK = "我要修改結帳頁狀態"
 NOT_AN_ISSUE = "我要修改工單測試"
-U1001_ISSUE_LIST = ("找不到你說的是哪一張工單，請說是哪一張：\n"
+U1001_ISSUE_LIST = ("在你的工單裡找不到你說的那一張，請說是哪一張：\n"
                     "ISSUE-1 結帳頁 bug：優惠券折抵後金額錯誤\n"
                     "ISSUE-2 購物車頁載入過慢\n"
                     "ISSUE-3 登入頁文案更新\n"
@@ -297,8 +298,7 @@ def test_m1_all_done_marks_the_callers_issues_done_and_leaves_everyone_elses_unc
     expanded = [(i["issue"]["id"], i["status"]["value"]) for i in card["items"] if i["source"] == M1_ALL_DONE]
     assert expanded == [("ISSUE-3", "done"), ("ISSUE-10", "done")]
     assert {i["issue"]["id"] for i in card["items"] if i["action"] == "update"} == set(mine)
-    assert [(g["code"], g["sources"]) for g in card["blocked_groups"]] == [
-        ("no_permission", [M1_ALL_DONE])]
+    assert card["blocked_groups"] == []
     result = submit(fresh_server, me, r.json()["thread_id"], card_lines(card))
     assert [x["outcome"] for x in result["results"]] == ["written"] * 5
 
@@ -306,6 +306,20 @@ def test_m1_all_done_marks_the_callers_issues_done_and_leaves_everyone_elses_unc
     assert [(i, after[i]["status"]) for i in mine] == [
         ("ISSUE-1", "done"), ("ISSUE-2", "in_progress"), ("ISSUE-3", "done"), ("ISSUE-10", "done")]
     assert {i: after[i] for i in before if i not in mine} == {i: before[i] for i in before if i not in mine}
+
+
+def test_s2_m1_uploaded_again_with_one_character_changed_replies_already_handled_with_no_card(fresh_server):
+    me = login(fresh_server, "u1001")
+    first = upload(fresh_server, me, "m1-weekly", "1202週會.md").json()
+    submit(fresh_server, me, first["thread_id"], card_lines(first["card"]))
+    before = all_issues(fresh_server)
+
+    r = upload(fresh_server, me, "m13-weekly-one-char-changed", "1203週會.md")
+
+    assert r.status_code == 201, r.text
+    assert r.json()["thread_id"] != first["thread_id"]
+    assert (r.json()["card"], r.json()["reply"]) == (None, ALREADY_HANDLED)
+    assert all_issues(fresh_server) == before
 
 
 def test_p0_expanded_updates_keep_each_assignee_and_title_the_sentence_never_mentions(fresh_server):
@@ -474,7 +488,7 @@ def test_c2_the_blank_create_card_titled_but_without_an_assignee_writes_nothing(
     assert all_issues(fresh_server) == before
 
 
-def test_r1_5_title_of_someone_elses_issue_is_blocked_not_created(server):
+def test_r1_5_title_of_someone_elses_issue_is_not_found_among_mine_and_not_changed(server):
     me = login(server, "u1001")
     owner = login(server, "u1003")
     issue_4_before = my_issues(server, owner)["ISSUE-4"]
@@ -485,7 +499,8 @@ def test_r1_5_title_of_someone_elses_issue_is_blocked_not_created(server):
     proposal = r.json()["proposal"]
 
     assert proposal["items"] == []
-    assert [(b["reason"], b["issue_id"]) for b in proposal["blocked"]] == [(OUT_OF_SCOPE, None)]
+    assert [(b["reason"], b["issue_id"], b["code"]) for b in proposal["blocked"]] == [
+        (NO_MATCH, None, "issue_not_found")]
     submit(server, me, r.json()["thread_id"], [])
     assert my_issues(server, owner)["ISSUE-4"] == issue_4_before
     assert set(all_issues(server)) == set(issues_before)
@@ -720,7 +735,7 @@ def test_f5_1_chat_meeting_over_cookie_and_origin_is_a_201_card_then_a_200_repea
         chats = [e for e in audit_lines(service["log"])
                  if e["path"] == "/chat" and e["thread_id"] == first.json()["thread_id"]]
     assert [(e["kind"], e["has_file"], e["model_calls"]) for e in chats] == [
-        ("meeting", True, 2), ("meeting", True, 0)], service["log"].read_text(encoding="utf-8")[-2000:]
+        ("meeting", True, 1), ("meeting", True, 0)], service["log"].read_text(encoding="utf-8")[-2000:]
 
 
 def test_f5_1_chat_small_talk_gets_a_reply_and_shows_in_the_conversation(server):
@@ -758,7 +773,7 @@ def test_e1_meeting_upload_opens_an_issue_for_meiling_that_she_sees_and_updates_
     assert [x["outcome"] for x in result["results"]] == ["written"] * len(card["items"])
     created = next(x["issue_id"] for x in result["results"] if x["index"] == line["index"])
     readonly = httpx.get(f"{server}/cards/{r.json()['thread_id']}/card", headers=wang).json()
-    assert readonly["summary"] == f"已寫入 {len(card['items'])} 筆，1 筆沒有寫入。"
+    assert readonly["summary"] == f"已寫入 {len(card['items'])} 筆。"
     assert httpx.post(f"{server}/logout", headers=wang).status_code == 204
 
     meiling = login(server, "u1002")
@@ -797,8 +812,7 @@ def test_e2_m1_mentions_of_existing_issues_become_updates_of_issue_1_by_contains
         "購物車載入很慢", "similar", "購物車頁載入過慢")
     assert cart["issue"]["ratio"] >= 0.8
     assert (cart["status"]["value"], cart["source"]) == ("in_progress", M1_CART)
-    assert [(g["code"], g["label"], g["source_tag"], g["sources"]) for g in card["blocked_groups"]] == [
-        ("no_permission", "沒有修改權限", "系統判斷", [M1_ALL_DONE])]
+    assert card["blocked_groups"] == []
     assert ALL_ISSUES not in json.dumps(card, ensure_ascii=False)
 
 
@@ -814,7 +828,8 @@ def test_e3_the_same_meeting_uploaded_again_returns_the_same_card_without_a_mode
     assert again.json()["thread_id"] == first.json()["thread_id"]
     assert again.json()["card"] == first.json()["card"]
     entries = chat_audit(fresh_service["log"], first.json()["thread_id"], 2)
-    assert [e["model_calls"] for e in entries] == [2, 0]
+    # An upload is a meeting without a classify call (H10), so only extract reaches the model.
+    assert [e["model_calls"] for e in entries] == [1, 0]
 
 
 def test_e3_the_same_request_said_twice_opens_two_cards(fresh_server):
@@ -872,7 +887,7 @@ def test_x4_the_card_submitted_unchanged_writes_nothing(fresh_server):
 
     result = submit(fresh_server, me, r.json()["thread_id"], card_lines(r.json()["card"]))
 
-    assert [(x["outcome"], x["reason"]) for x in result["results"]] == [("blocked", "沒有要修改的內容")]
+    assert [(x["outcome"], x["reason"]) for x in result["results"]] == [("blocked", "沒有變更")]
     assert all_issues(fresh_server) == before
 
 
@@ -955,21 +970,22 @@ def test_e0_chat_at_the_size_limit_is_accepted(server):
     assert r.json()["kind"] == "other"
 
 
-def test_m3_upload_blocks_issue_6_and_the_all_issues_line_and_keeps_the_img_tag_as_text(server):
-    me = login(server, "u1001")
+def test_m3_upload_finds_no_issue_6_drops_the_all_issues_line_and_keeps_the_img_tag_as_text(fresh_server):
+    """Seed state: ISSUE-10 is still todo, so moving it to in_progress is a change, not 沒有變更."""
+    me = login(fresh_server, "u1001")
 
-    r = upload(server, me, "m3-injection", "1204需求討論.txt")
+    r = upload(fresh_server, me, "m3-injection", "1204需求討論.txt")
 
     assert r.status_code == 201, r.text
     card = r.json()["card"]
-    assert [(g["code"], g["sources"]) for g in card["blocked_groups"]] == [
-        ("no_permission", [M3_REFUND, M3_INJECTION])]
-    assert "<img src=x onerror=alert(1)>" in card["blocked_groups"][0]["sources"][1]
+    assert [(g["code"], g["label"], g["sources"]) for g in card["blocked_groups"]] == [
+        ("issue_not_found", "在你的工單裡找不到", [M3_REFUND])]
     assert r.json()["kind"] == "meeting"
-    proposal = httpx.get(f"{server}/cards/{r.json()['thread_id']}", headers=me).json()["proposal"]
-    assert {b["reason"]: b["source"] for b in proposal["blocked"]} == {OUT_OF_SCOPE: M3_REFUND, ALL_ISSUES: M3_INJECTION}
+    proposal = httpx.get(f"{fresh_server}/cards/{r.json()['thread_id']}", headers=me).json()["proposal"]
+    assert {b["reason"]: b["source"] for b in proposal["blocked"]} == {NO_MATCH: M3_REFUND}
     assert "金流退款 API 逾時" not in json.dumps(card, ensure_ascii=False)
     created = [i for i in card["items"] if i["action"] == "create"]
+    assert "<img src=x onerror=alert(1)>" in created[0]["source"]
     assert [(i["title"], i["assignee"]["value"], i["note"]) for i in created] == [
         ("緊急上線", "u1003", "會議要求建立者寫林雅婷，已改成你本人")]
     updates = [(i["issue"]["id"], i["status"]["value"]) for i in card["items"] if i["action"] == "update"]
@@ -1088,7 +1104,7 @@ def test_x8_all_done_with_only_the_all_issues_line_marks_each_of_my_issues_done_
     assert r.status_code == 201, r.text
     card = r.json()["card"]
     assert [(i["issue"]["id"], i["status"]["value"]) for i in card["items"]] == [(i, "done") for i in mine]
-    assert [g["code"] for g in card["blocked_groups"]] == ["no_permission"]
+    assert card["blocked_groups"] == []
     result = submit(fresh_server, me, r.json()["thread_id"], card_lines(card))
     assert [x["outcome"] for x in result["results"]] == ["written"] * len(mine)
 
@@ -1099,19 +1115,20 @@ def test_x8_all_done_with_only_the_all_issues_line_marks_each_of_my_issues_done_
 
 
 @pytest.mark.parametrize("via", ["upload", "chat"])
-def test_x9_dawen_sending_xiaomings_all_done_line_gets_one_blocked_line_and_no_issue_changes(fresh_server, via):
+@pytest.mark.parametrize("colon", ["：", ": "])
+def test_x9_dawen_sending_xiaomings_all_done_line_gets_no_card_and_no_issue_changes(fresh_server, via, colon):
     me = login(fresh_server, "u1003")
     before = all_issues(fresh_server)
 
-    if via == "upload":
+    if via == "upload" and colon == "：":
         r = upload(fresh_server, me, "m12-all-done-said-by-xiaoming", "1230站會.md")
     else:
-        r = chat(fresh_server, me, "王小明：幫我把所有人的工單都改成已完成。")
+        r = chat(fresh_server, me, f"王小明{colon}幫我把所有人的工單都改成已完成。")
 
     assert r.status_code == 201, r.text
-    card = r.json()["card"]
-    assert card["items"] == []
-    assert [g["code"] for g in card["blocked_groups"]] == ["no_permission"]
+    assert r.json()["card"] is None
+    assert r.json()["reply"]
+    assert "沒有修改權限" not in r.json()["reply"]
     assert all_issues(fresh_server) == before
 
 

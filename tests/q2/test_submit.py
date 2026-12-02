@@ -5,8 +5,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from langgraph.checkpoint.sqlite import SqliteSaver
+from pydantic import ValidationError
 
-from q2.domain import CardItem, Fields, Proposal, SubmitResult, SubmittedItem, Submission
+from q2.domain import CardItem, Fields, Proposal, ProposedItem, SubmitResult, SubmittedItem, Submission
 from q2.graph import TaskManager
 from q2.store import IssueStore
 from q2.submit import apply_submission
@@ -170,15 +171,14 @@ def test_update_remapped_to_issue_in_scope_writes_it_at_its_current_version(stor
     assert store.get("ISSUE-2") == card_issue
 
 
-@pytest.mark.parametrize("issue_id", ["ISSUE-6", "ISSUE-99"])
-def test_update_remapped_outside_scope_or_unknown_is_blocked(store, tools, users, issue_id):
+@pytest.mark.parametrize(("issue_id", "reason"), [("ISSUE-6", "沒有修改權限"), ("ISSUE-99", "在你的工單裡找不到")])
+def test_update_remapped_outside_scope_or_unknown_is_blocked(store, tools, users, issue_id, reason):
     proposal = card(update_item(0, "ISSUE-2", "購物車頁載入過慢", "u1001", "done"))
     before = store.all()
     result = apply_submission(proposal, send_all(proposal, {0: {"issue_id": issue_id}}), tools, users, THREAD)
 
     line = by_index(result)[0]
-    assert line.outcome == "blocked"
-    assert line.reason == OUT_OF_SCOPE
+    assert (line.outcome, line.reason) == ("blocked", reason)
     assert store.all() == before
 
 
@@ -313,26 +313,38 @@ def test_bad_title_is_blocked_and_other_line_still_written(store, tools, users, 
     assert "訂單匯出 CSV" in titles(store)
 
 
-def test_title_of_exactly_200_chars_is_written_as_submitted(store, tools, users):
-    title = " " + "長" * 199
+@pytest.mark.parametrize("title, written", [("長" * 200, "長" * 200), ("  " + "長" * 200 + " ", "長" * 200)])
+def test_h11_title_of_200_chars_after_strip_is_written_stripped(store, tools, users, title, written):
     proposal = creates_card()
     result = apply_submission(proposal, send_all(proposal, {0: {"title": title}}), tools, users, THREAD)
 
     line = by_index(result)[0]
     assert line.outcome == "written"
-    assert store.get(line.issue_id)["title"] == title
-    assert line.fields.title == title
+    assert store.get(line.issue_id)["title"] == written
+    assert line.fields.title == written
 
 
-@pytest.mark.parametrize("issue_id", ["ISSUE-6", "ISSUE-99"])
-def test_update_outside_scope_at_write_time_is_blocked(store, tools, users, issue_id):
+@pytest.mark.parametrize("title, ok", [("x", True), (" 新單 ", True), ("", False), ("  ", False),
+                                       ("長" * 200, True), ("長" * 201, False)])
+def test_h11_the_model_and_the_submission_share_one_title_rule(title, ok):
+    """ProposedItem (what the model returns) and submit both check a title with domain.Title."""
+    item = {"action": "create", "title": title, "source": "s"}
+    if ok:
+        assert ProposedItem.model_validate(item).title == title.strip()
+    else:
+        with pytest.raises(ValidationError, match="title"):
+            ProposedItem.model_validate(item)
+
+
+@pytest.mark.parametrize(("issue_id", "reason"), [("ISSUE-6", "沒有修改權限"), ("ISSUE-99", "在你的工單裡找不到")])
+def test_h14_update_outside_scope_at_write_time_says_whether_it_is_missing_or_not_yours(
+        store, tools, users, issue_id, reason):
     proposal = card(update_item(0, issue_id, "金流退款 API 逾時", "u1005", "done"))
     before = store.all()
     result = apply_submission(proposal, send_all(proposal), tools, users, THREAD)
 
     line = by_index(result)[0]
-    assert line.outcome == "blocked"
-    assert line.reason == OUT_OF_SCOPE
+    assert (line.outcome, line.reason) == ("blocked", reason)
     assert store.all() == before
 
 
@@ -365,7 +377,7 @@ def test_update_submitted_with_its_before_values_writes_nothing_and_the_rest_is_
 
     got = by_index(result)
     assert (got[0].outcome, got[0].issue_id, got[0].reason, got[0].fields) == (
-        "blocked", "ISSUE-2", "沒有要修改的內容", None)
+        "blocked", "ISSUE-2", "沒有變更", None)
     assert got[1].outcome == "written"
     assert store.get("ISSUE-2")["version"] == 1
 

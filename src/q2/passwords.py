@@ -51,7 +51,7 @@ class LoginThrottle:
 
     def __init__(self, max_failures=5, lock_seconds=300, clock=time.monotonic):
         self._max_failures = max_failures
-        self._lock_seconds = lock_seconds
+        self.lock_seconds = lock_seconds
         self._clock = clock
         self._lock = threading.Lock()
         self._failures = {}
@@ -70,7 +70,7 @@ class LoginThrottle:
         with self._lock:
             count = self._failures.get(username, 0) + 1
             if count >= self._max_failures:
-                self._locked_until[username] = self._clock() + self._lock_seconds
+                self._locked_until[username] = self._clock() + self.lock_seconds
                 count = 0
             self._failures[username] = count
 

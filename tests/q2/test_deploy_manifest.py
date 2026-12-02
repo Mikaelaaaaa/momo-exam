@@ -112,6 +112,10 @@ def test_production_env():
         assert name in env()
 
 
+def test_h28_the_model_runs_at_temperature_zero():
+    assert env()["MODEL_TEMPERATURE"]["value"] == "0"
+
+
 def test_no_dev_login_anywhere():
     for name in ["k8s.yaml", "Dockerfile"]:
         assert "DEV_LOGIN" not in (DEPLOY / name).read_text(encoding="utf-8"), name

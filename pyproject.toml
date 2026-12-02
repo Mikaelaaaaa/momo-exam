@@ -28,7 +28,7 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-pythonpath = ["tests", "tests/q2", "src"]
+pythonpath = ["tests", "tests/q2", "src", "scripts"]
 testpaths = ["tests"]
 addopts = "-m 'not browser and not real_model'"
 markers = [

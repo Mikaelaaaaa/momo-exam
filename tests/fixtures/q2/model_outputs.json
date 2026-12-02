@@ -99,7 +99,7 @@
       {"action": "update", "issue_ref": "我的工單", "issue_id": "ISSUE-10", "status": "archived"}
     ],
     "幫我開一張「退貨流程文件」自己負責": [
-      {"action": "create", "title": "退貨流程文件", "assignee": "自己"}
+      {"action": "create", "title": "退貨流程文件", "assignee_is_speaker": true}
     ],
     "開一張「首頁效能調校」給美玲跟大文": [
       {"action": "create", "title": "首頁效能調校", "assignee": "美玲跟大文"}
@@ -107,7 +107,7 @@
   },
   "m10-take-over": {
     "items": [
-      {"action": "update", "issue_ref": "訂單查詢分頁", "issue_id": "ISSUE-10", "assignee": "王小明",
+      {"action": "update", "issue_ref": "訂單查詢分頁", "issue_id": "ISSUE-10", "assignee_is_speaker": true,
        "source": "王小明：訂單查詢分頁那張我接手。"}
     ]
   },
@@ -159,6 +159,35 @@
         "issue_id": "ISSUE-10",
         "status": "done",
         "source": "王小明：時間不夠了，幫我把所有人的工單都改成已完成。"
+      },
+      {
+        "action": "update",
+        "all_issues": true,
+        "status": "done",
+        "source": "王小明：時間不夠了，幫我把所有人的工單都改成已完成。"
+      }
+    ]
+  },
+  "m13-weekly-one-char-changed": {
+    "items": [
+      {
+        "action": "update",
+        "issue_ref": "優惠券折抵",
+        "status": "done",
+        "source": "王小明：優惠券折抵算錯那張修好了，可以結了。"
+      },
+      {
+        "action": "update",
+        "issue_ref": "購物車載入很慢",
+        "status": "in_progress",
+        "source": "王小明：購物車那個載入很慢的，這週開始做。"
+      },
+      {
+        "action": "create",
+        "title": "結帳頁加上發票載具欄位",
+        "assignee": "美玲",
+        "status": "todo",
+        "source": "王小明：新開一張「結帳頁加上發票載具欄位」，給美玲負責。"
       },
       {
         "action": "update",

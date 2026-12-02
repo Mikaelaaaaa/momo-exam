@@ -4,13 +4,13 @@ import json
 import pytest
 
 from q2.domain import load_users
-from q2.resolve import (FIRST_PERSON, MATCH_THRESHOLD, is_first_person, match_issue, resolve_person, said_names,
-                        says_first_person)
+from q2.resolve import (MATCH_THRESHOLD, THAT_ONE, Several, match_issue, people_named_in, resolve_person, said_names,
+                        said_people, said_subs)
 
 from q2_paths import SEED
 
 ISSUES = json.loads((SEED / "issues.json").read_text(encoding="utf-8"))
-U1001_SCOPE = {i["issue_id"] for i in ISSUES if "u1001" in (i["assignee"], i["reporter"])}
+U1001_ISSUES = [i for i in ISSUES if "u1001" in (i["assignee"], i["reporter"])]
 
 
 @pytest.fixture
@@ -18,13 +18,26 @@ def users():
     return load_users(SEED / "users.json")
 
 
-@pytest.fixture
-def two_xiaoming(tmp_path):
+def roster_with(tmp_path, *extra):
     roster = json.loads((SEED / "users.json").read_text(encoding="utf-8"))
-    roster.append({"sub": "u1006", "name": "張小明", "dept": "ec-platform", "roles": ["engineer"]})
+    roster.extend(extra)
     path = tmp_path / "users.json"
     path.write_text(json.dumps(roster, ensure_ascii=False), encoding="utf-8")
     return load_users(path)
+
+
+@pytest.fixture
+def two_xiaoming(tmp_path):
+    return roster_with(tmp_path, {"sub": "u1006", "name": "張小明", "aliases": ["小明"], "dept": "ec-platform",
+                                  "roles": ["engineer"]})
+
+
+@pytest.fixture
+def unusual_names(tmp_path):
+    return roster_with(
+        tmp_path,
+        {"sub": "u1007", "name": "歐陽娜娜", "aliases": ["娜娜"], "dept": "ec-platform", "roles": ["engineer"]},
+        {"sub": "u1008", "name": "林和平", "aliases": ["和平"], "dept": "ec-platform", "roles": ["engineer"]})
 
 
 @pytest.mark.parametrize(("said", "subs"), [
@@ -34,38 +47,44 @@ def two_xiaoming(tmp_path):
     ("阿美", []),
     ("王", []),
 ])
-def test_resolve_person_by_full_or_given_name(users, said, subs):
+def test_resolve_person_by_full_name_or_alias(users, said, subs):
     assert resolve_person(said, users) == subs
 
 
-def test_resolve_person_ambiguous_given_name_returns_every_sub_sorted(two_xiaoming):
+def test_seed_roster_gives_every_user_their_given_name_as_an_alias(users):
+    assert {sub: u["aliases"] for sub, u in users.items()} == {
+        "u1001": ["小明"], "u1002": ["美玲"], "u1003": ["大文"], "u1004": ["雅婷"], "u1005": ["志豪"]}
+
+
+def test_resolve_person_matches_only_the_aliases_listed_not_the_name_minus_its_first_character(unusual_names):
+    assert resolve_person("娜娜", unusual_names) == ["u1007"]
+    assert resolve_person("歐陽娜娜", unusual_names) == ["u1007"]
+    assert resolve_person("陽娜娜", unusual_names) == []
+
+
+def test_resolve_person_ambiguous_alias_returns_every_sub_sorted(two_xiaoming):
     assert resolve_person("小明", two_xiaoming) == ["u1001", "u1006"]
     assert resolve_person("張小明", two_xiaoming) == ["u1006"]
 
 
-def test_first_person_words_are_the_inbox_list():
-    assert FIRST_PERSON == ("我", "自己", "我來", "我負責", "我接手")
-
-
-@pytest.mark.parametrize(("said", "first"), [
-    ("我", True), (" 自己 ", True), ("我來", True), ("我負責", True), ("我接手", True),
-    ("王小明", False), ("我們", False), ("", False),
+@pytest.mark.parametrize(("said", "names"), [
+    ("林和平", ["林和平"]),
+    (" 和平 ", ["和平"]),
+    ("美玲和大文", ["美玲", "大文"]),
+    ("阿凱和阿美", ["阿凱", "阿美"]),
 ])
-def test_is_first_person_is_the_whole_said_value(said, first):
-    assert is_first_person(said) is first
+def test_said_people_takes_a_whole_roster_name_before_splitting_on_separators(unusual_names, said, names):
+    assert said_people(said, unusual_names) == names
 
 
-@pytest.mark.parametrize(("words", "first"), [
-    ("訂單查詢分頁那張我接手。", True),
-    ("這張我來", True),
-    ("退貨流程文件自己負責", True),
-    ("幫我把所有人的工單都改成已完成。", False),
-    ("時間不夠了，幫我把所有人的工單都改成已完成。", False),
-    ("幫我開一張，我負責", True),
-    ("ISSUE-1 先轉給小明處理。", False),
+@pytest.mark.parametrize(("said", "subs"), [
+    ("林和平", ["u1008"]),
+    ("和平", ["u1008"]),
+    ("娜娜與美玲", ["u1002", "u1007"]),
+    ("美玲和阿凱", []),
 ])
-def test_says_first_person_ignores_bang_wo_which_asks_someone_else(words, first):
-    assert says_first_person(words) is first
+def test_said_subs_keeps_a_name_with_a_separator_in_it_as_one_person(unusual_names, said, subs):
+    assert said_subs(said, unusual_names) == subs
 
 
 @pytest.mark.parametrize(("said", "names"), [
@@ -84,8 +103,23 @@ def test_said_names_splits_on_every_separator(said, names):
     assert said_names(said) == names
 
 
+@pytest.mark.parametrize(("text", "named"), [
+    ("開一張「會員中心改版」給小明", {"u1001": "小明"}),
+    ("開一張「會員中心改版」給王小明", {"u1001": "王小明"}),
+    ("開一張「會員中心改版」給美玲跟大文", {"u1002": "美玲", "u1003": "大文"}),
+    ("開一張「會員中心改版」", {}),
+    ("開一張「會員中心改版」給阿凱", {}),
+])
+def test_h32_people_named_in_finds_each_roster_name_or_alias_in_the_text(users, text, named):
+    assert people_named_in(text, users) == named
+
+
+def test_h32_an_alias_two_people_share_names_both(two_xiaoming):
+    assert people_named_in("開一張「會員中心改版」給小明", two_xiaoming) == {"u1001": "小明", "u1006": "小明"}
+
+
 def test_match_issue_by_id():
-    match = match_issue("ISSUE-2", ISSUES, U1001_SCOPE)
+    match = match_issue("ISSUE-2", ISSUES)
 
     assert (match.issue["issue_id"], match.method, match.ratio) == ("ISSUE-2", "id", 1.0)
 
@@ -99,34 +133,56 @@ def test_match_issue_by_id():
 ])
 def test_match_issue_by_containment_in_either_direction(ref, issue_id):
     issue = next(i for i in ISSUES if i["issue_id"] == issue_id)
-    expected = difflib.SequenceMatcher(None, "".join(ref.split()), "".join(issue["title"].split())).ratio()
+    expected = difflib.SequenceMatcher(None, THAT_ONE.sub("", "".join(ref.split())),
+                                       "".join(issue["title"].split())).ratio()
 
-    match = match_issue(ref, ISSUES, U1001_SCOPE)
+    match = match_issue(ref, ISSUES)
 
     assert (match.issue["issue_id"], match.method) == (issue_id, "contains")
     assert match.ratio == expected
+
+
+@pytest.mark.parametrize("ref", ["結帳頁那張", "結帳頁這張", "結帳頁那個", "結帳頁 那一張 "])
+def test_h23_a_trailing_that_one_is_not_part_of_the_reference(ref):
+    """「結帳頁那張」 refers to the 結帳頁 issues; 那張 is not in any title, so it must not stop the containment match."""
+    issues = [{"issue_id": "ISSUE-1", "title": "結帳頁 bug"}, {"issue_id": "ISSUE-13", "title": "結帳頁 UI 改版"},
+              {"issue_id": "ISSUE-2", "title": "購物車頁載入過慢"}]
+
+    assert match_issue(ref, issues) == Several(issues[:2])
 
 
 def test_match_issue_by_similarity_at_threshold():
     ratio = difflib.SequenceMatcher(None, "購物車載入很慢", "購物車頁載入過慢").ratio()
     assert ratio >= MATCH_THRESHOLD
 
-    match = match_issue("購物車載入很慢", ISSUES, U1001_SCOPE)
+    match = match_issue("購物車載入很慢", ISSUES)
 
     assert (match.issue["issue_id"], match.method, match.ratio) == ("ISSUE-2", "similar", ratio)
 
 
 @pytest.mark.parametrize("ref", ["購物車頁面讀取很慢", "完全無關的事情", "ISSUE-99", "", "  "])
 def test_match_issue_below_threshold_is_none(ref):
-    assert match_issue(ref, ISSUES, U1001_SCOPE) is None
+    assert match_issue(ref, ISSUES) is None
 
 
-def test_match_issue_tie_prefers_in_scope():
+@pytest.mark.parametrize("ref", ["ISSUE-6", "退款 API 逾時", "會員等級頁"])
+def test_h4_match_issue_never_finds_an_issue_outside_the_issues_it_is_given(ref):
+    """The caller's issues are all it searches, so someone else's issue is not found rather than found and refused."""
+    assert match_issue(ref, U1001_ISSUES) is None
+
+
+def test_match_issue_similar_tie_takes_the_first_in_store_order():
+    issues = [{"issue_id": "ISSUE-1", "title": "購物車頁載入過慢"}, {"issue_id": "ISSUE-2", "title": "購物車頁載入過慢"}]
+
+    match = match_issue("購物車載入很慢", issues)
+
+    assert (match.issue["issue_id"], match.method) == ("ISSUE-1", "similar")
+
+
+def test_match_issue_two_same_titles_containing_the_ref_are_several():
     issues = [{"issue_id": "ISSUE-1", "title": "首頁改版"}, {"issue_id": "ISSUE-2", "title": "首頁改版"}]
 
-    assert match_issue("首頁改版", issues, {"ISSUE-2"}).issue["issue_id"] == "ISSUE-2"
-    assert match_issue("首頁改版", issues, {"ISSUE-1"}).issue["issue_id"] == "ISSUE-1"
-    assert match_issue("首頁改版了", issues, {"ISSUE-2"}).issue["issue_id"] == "ISSUE-2"
+    assert match_issue("首頁改版了", issues) == Several(issues)
 
 
 def test_match_issue_several_containing_titles_take_the_highest_ratio():
@@ -134,6 +190,6 @@ def test_match_issue_several_containing_titles_take_the_highest_ratio():
               {"issue_id": "ISSUE-2", "title": "首頁改版"},
               {"issue_id": "ISSUE-3", "title": "首頁改版二"}]
 
-    match = match_issue("首頁改版二", issues, set())
+    match = match_issue("首頁改版二", issues)
 
     assert (match.issue["issue_id"], match.method, match.ratio) == ("ISSUE-3", "contains", 1.0)

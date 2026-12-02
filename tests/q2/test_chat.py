@@ -18,7 +18,7 @@ WITHDRAW_SENTENCE = "購物車頁載入過慢那張先撤掉"
 SMALL_TALK = json.dumps({"text": "今天天氣很好", "file": None}).encode("utf-8")
 STATUS_TO_PICK = "我要修改結帳頁狀態"
 NOT_AN_ISSUE = "我要修改工單測試"
-U1001_ISSUE_LIST = ("找不到你說的是哪一張工單，請說是哪一張：\n"
+U1001_ISSUE_LIST = ("在你的工單裡找不到你說的那一張，請說是哪一張：\n"
                     "ISSUE-1 結帳頁 bug：優惠券折抵後金額錯誤\n"
                     "ISSUE-2 購物車頁載入過慢\n"
                     "ISSUE-3 登入頁文案更新\n"
@@ -238,9 +238,11 @@ def test_text_and_file_together_over_the_limit_is_413_without_a_model_call(clien
     assert model.calls == 0
 
 
-def test_text_and_file_together_at_the_limit_are_served(client, tokens):
+def test_text_and_file_together_at_the_limit_are_served(settings, tokens):
     half = MAX_CHAT_CHARS // 2
-    r = chat(client, tokens.headers("u1001"), "字" * half, {"name": "a.txt", "content": "字" * half})
+    model = GatewayModel(FakeGatewayClient('{"items": []}'), "gpt-test", settings.users)
+    with TestClient(create_app(dataclasses.replace(settings, model=model))) as c:
+        r = chat(c, tokens.headers("u1001"), "字" * half, {"name": "a.txt", "content": "字" * half})
 
     assert r.status_code == 201, r.text
 
@@ -367,15 +369,30 @@ def test_an_md_file_content_is_what_gets_classified(client, tokens):
     assert r.json()["kind"] == "meeting"
 
 
-def test_text_with_a_file_is_sent_as_text_blank_line_then_content(client, tokens):
-    headers = tokens.headers("u1001")
-
-    r = chat(client, headers, "把 ISSUE-2 撤回", {"name": "notes.txt", "content": "附件內容"})
+def test_text_with_a_file_is_sent_as_text_blank_line_then_content(settings, tokens):
+    client = FakeGatewayClient('{"items": []}')
+    model = GatewayModel(client, "gpt-test", settings.users)
+    with TestClient(create_app(dataclasses.replace(settings, model=model))) as c:
+        headers = tokens.headers("u1001")
+        r = chat(c, headers, "把 ISSUE-2 撤回", {"name": "notes.txt", "content": "附件內容"})
+        [entry] = c.get("/conversation", headers=headers).json()
 
     assert r.status_code == 201, r.text
-    assert r.json()["kind"] == "request"
-    [entry] = client.get("/conversation", headers=headers).json()
     assert entry["text"] == "把 ISSUE-2 撤回\n\n附件內容"
+
+
+@pytest.mark.parametrize("typed", ["", "幫我看一下這份"])
+def test_h10_an_uploaded_file_is_a_meeting_without_asking_the_model_what_it_is(settings, tokens, typed):
+    # The one gateway answer is an extract answer: a classify call would consume it and fail to read a kind.
+    client = FakeGatewayClient('{"items": [{"action": "create", "title": "整理退貨流程", "source": "整理退貨流程"}]}')
+    model = GatewayModel(client, "gpt-test", settings.users)
+    with TestClient(create_app(dataclasses.replace(settings, model=model))) as c:
+        r = chat(c, tokens.headers("u1001"), typed, {"name": "閒聊.txt", "content": "今天天氣很好，整理退貨流程"})
+
+    assert r.status_code == 201, r.text
+    assert r.json()["kind"] == "meeting"
+    assert [i["title"] for i in r.json()["card"]["items"]] == ["整理退貨流程"]
+    assert len(client.requests) == 1
 
 
 def test_a_pdf_file_is_422_naming_the_extension_without_a_model_call(client, tokens, model):

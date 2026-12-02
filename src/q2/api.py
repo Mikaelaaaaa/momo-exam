@@ -1,4 +1,4 @@
-"""HTTP API of the meeting agent. Every route but /healthz, /readyz and the web router needs `Authorization: Bearer <JWT>`
+"""HTTP API of the meeting agent. Every route but /config, /healthz, /readyz and the web router needs `Authorization: Bearer <JWT>`
 or the q2_session cookie set by /login; an invalid token is 401 before the model is called. A cookie-authenticated
 request other than GET, HEAD and OPTIONS needs an Origin matching Host, else 403. A thread_id that does not exist or
 belongs to someone else is 404."""
@@ -22,7 +22,7 @@ from pydantic import BaseModel, ValidationError
 from q2 import audit, web
 from q2.auth import SESSION_COOKIE, AuthError, same_origin, verify_token
 from q2.cards import render
-from q2.domain import ModelOutputError, Proposal, Submission, load_users
+from q2.domain import STATUS_LABELS, ModelOutputError, Proposal, Submission, load_users
 from q2.gateway_model import GatewayModel
 from q2.graph import TaskManager
 from q2.mock_model import MockModel
@@ -127,9 +127,19 @@ def create_app(settings):
     return app
 
 
+def model_temperature():
+    """MODEL_TEMPERATURE as a float; unset is 0 (the same sentence read the same way every time). A value that is not
+    a number raises naming it."""
+    value = os.environ.get("MODEL_TEMPERATURE", "0")
+    try:
+        return float(value)
+    except ValueError as e:
+        raise ValueError(f"MODEL_TEMPERATURE must be a number, got {value!r}") from e
+
+
 def app_from_env():
     """For `uvicorn --factory q2.api:app_from_env`. Reads JWT_SECRET, GATEWAY_API_KEY, GATEWAY_BASE_URL, MODEL_NAME,
-    DATA_DIR, PASSWORDS_FILE (default: the seed passwords.json), COOKIE_SECURE ("0" turns the cookie's Secure flag
+    MODEL_TEMPERATURE (model_temperature, default 0), DATA_DIR, PASSWORDS_FILE (default: the seed passwords.json), COOKIE_SECURE ("0" turns the cookie's Secure flag
     off; anything else or unset keeps it on) and MODEL ("gateway", or "mock" with MOCK_FIXTURES pointing at the
     fixtures). Audit lines go to stderr unless the q2.audit logger already has a handler."""
     kind = os.environ["MODEL"]
@@ -139,7 +149,7 @@ def app_from_env():
     elif kind == "gateway":
         client = openai.OpenAI(base_url=os.environ["GATEWAY_BASE_URL"], api_key=os.environ["GATEWAY_API_KEY"],
                                timeout=30, max_retries=2)
-        model = GatewayModel(client, os.environ["MODEL_NAME"], users)
+        model = GatewayModel(client, os.environ["MODEL_NAME"], users, temperature=model_temperature())
     else:
         raise ValueError(f"MODEL must be 'gateway' or 'mock', got {kind!r}")
     settings = Settings(jwt_secret=os.environ["JWT_SECRET"], gateway_key=os.environ["GATEWAY_API_KEY"],
@@ -155,10 +165,12 @@ def app_from_env():
 def current_claims(request: Request):
     """Verify the bearer token, or without one the q2_session cookie, against settings.jwt_secret; HTTPException 401
     when both are missing or the token is invalid. A cookie on a method other than GET, HEAD and OPTIONS also needs
-    an Origin whose host equals Host, else 403. Notes claims for the audit line."""
+    an Origin whose host equals Host, else 403. Notes claims for the audit line, or on a 401 auth_rejected: "missing"
+    or the AuthError kind."""
     scheme, _, token = request.headers.get("Authorization", "").partition(" ")
     if scheme.lower() != "bearer" or not token:
         if SESSION_COOKIE not in request.cookies:
+            audit.note(request, auth_rejected="missing")
             raise HTTPException(401, "missing bearer token or session cookie")
         token = request.cookies[SESSION_COOKIE]
         if request.method not in SAFE_METHODS and not same_origin(request.headers.get("origin"),
@@ -167,6 +179,7 @@ def current_claims(request: Request):
     try:
         claims = verify_token(token, request.app.state.settings.jwt_secret)
     except AuthError as e:
+        audit.note(request, auth_rejected=e.kind)
         raise HTTPException(401, "invalid token") from e
     audit.note(request, claims=claims)
     return claims
@@ -228,10 +241,12 @@ def paste_lock(sub, content_hash):
 
 
 def paste_hash(text):
-    """sha256 of the paste with line endings as \\n, each line's trailing whitespace and the outer whitespace removed,
-    so a repaste that differs only in whitespace finds the first card."""
+    """sha256 of the paste with line endings as \\n, each line's trailing whitespace, blank and whitespace-only lines
+    and the outer whitespace removed, so a repaste that differs only in whitespace or blank lines finds the first
+    card."""
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    return hashlib.sha256("\n".join(line.rstrip() for line in lines).strip().encode("utf-8")).hexdigest()
+    kept = (line.rstrip() for line in lines if line.strip())
+    return hashlib.sha256("\n".join(kept).strip().encode("utf-8")).hexdigest()
 
 
 def propose_or_502(request, step, *args):
@@ -266,7 +281,7 @@ def post_meeting(body: TextBody, request: Request, claims: dict = Depends(curren
             proposal = propose_or_502(request, tm.propose, thread_id, claims["sub"], "meeting", body.text)
             index.add(thread_id, claims["sub"], "meeting", content_hash)
             code = 201
-    audit.note(request, thread_id=thread_id, proposal=proposal)
+    audit.note(request, thread_id=thread_id, proposal=proposal, deduped=code == 200)
     return JSONResponse({"thread_id": thread_id, "proposal": proposal.model_dump()}, status_code=code)
 
 
@@ -300,8 +315,8 @@ def chat_text(body):
 
 @router.post("/chat")
 def post_chat(request: Request, claims: dict = Depends(current_claims), body: ChatBody = Depends(chat_body)):
-    """One entry for everything the user sends. The graph's first node classifies the text (chat_text) as meeting,
-    request, mine or other. 201 whenever a new thread was made; 200 with the earlier thread and no model call when the
+    """One entry for everything the user sends. A message with a file is a meeting (the server knows it was
+    uploaded); only typed text goes to the graph's first node, which classifies it as meeting, request, mine or other. 201 whenever a new thread was made; 200 with the earlier thread and no model call when the
     same user sent the same meeting (paste_hash) before. meeting and request: {thread_id, kind, card}. mine (the
     caller's issues, read from the store with no further model call), other, and a
     request that matched none of the caller's issues: {thread_id, kind, reply, card: null}. Only meetings are
@@ -321,11 +336,15 @@ def post_chat(request: Request, claims: dict = Depends(current_claims), body: Ch
             code = 200
         else:
             thread_id = str(uuid.uuid4())
-            kind = propose_or_502(request, tm.chat, thread_id, claims["sub"], text)
+            if body.file is None:
+                kind = propose_or_502(request, tm.chat, thread_id, claims["sub"], text)
+            else:
+                kind = "meeting"
+                propose_or_502(request, tm.propose, thread_id, claims["sub"], kind, text)
             index.add(thread_id, claims["sub"], kind, content_hash)
             code = 201
     card = tm.card(thread_id)
-    audit.note(request, thread_id=thread_id, kind=card["kind"])
+    audit.note(request, thread_id=thread_id, kind=card["kind"], deduped=code == 200)
     if card["proposal"] is not None:
         audit.note(request, proposal=Proposal.model_validate(card["proposal"]))
     if card["reply"] is not None:
@@ -333,7 +352,7 @@ def post_chat(request: Request, claims: dict = Depends(current_claims), body: Ch
                             status_code=code)
     return JSONResponse({"thread_id": thread_id, "kind": card["kind"],
                          "card": render(thread_id, card, request.app.state.settings.users,
-                                        request.app.state.store.all())}, status_code=code)
+                                        request.app.state.store)}, status_code=code)
 
 
 @router.get("/cards")
@@ -354,9 +373,9 @@ def get_card(thread_id: str, request: Request, claims: dict = Depends(current_cl
 
 @router.get("/cards/{thread_id}/card")
 def get_card_view(thread_id: str, request: Request, claims: dict = Depends(current_claims)):
-    """The rendered card for the front end: cards.render(thread_id, TaskManager.card(thread_id), users, issues)."""
+    """The rendered card for the front end: cards.render(thread_id, TaskManager.card(thread_id), users, store)."""
     return render(thread_id, owned_card(request, thread_id, claims), request.app.state.settings.users,
-                  request.app.state.store.all())
+                  request.app.state.store)
 
 
 @router.post("/cards/{thread_id}/submit")
@@ -388,11 +407,11 @@ def conversation(request: Request, claims: dict = Depends(current_claims)):
     """The caller's threads, oldest first: [{thread_id, kind, text, reply, card}], text being what the user sent, reply
     the answer to a thread that ended without a card (else null) and card cards.render of the thread's current state
     (null when there is a reply)."""
-    tm, users, issues = request.app.state.tm, request.app.state.settings.users, request.app.state.store.all()
+    tm, users, store = request.app.state.tm, request.app.state.settings.users, request.app.state.store
     entries = []
     for c in reversed(request.app.state.index.mine(claims["sub"])):
         card = tm.card(c["thread_id"])
-        rendered = None if card["reply"] is not None else render(c["thread_id"], card, users, issues)
+        rendered = None if card["reply"] is not None else render(c["thread_id"], card, users, store)
         entries.append({**c, "text": card["text"], "reply": card["reply"], "card": rendered})
     return entries
 
@@ -404,6 +423,14 @@ def my_issues(request: Request, q: str = "", claims: dict = Depends(current_clai
     users = request.app.state.settings.users
     return [{**i, "assignee_name": users[i["assignee"]]["name"], "reporter_name": users[i["reporter"]]["name"]}
             for i in IssueTools(request.app.state.store, claims["sub"]).search_my_issues(q)]
+
+
+@router.get("/config")
+def config(request: Request):
+    """The numbers and labels the page shows, from their server source; no login needed, since none of them is
+    about a user."""
+    return {"status_labels": STATUS_LABELS, "max_upload_bytes": MAX_CHAT_BYTES,
+            "lock_minutes": web.lock_minutes(request.app.state.throttle)}
 
 
 @router.get("/healthz")

@@ -4,7 +4,6 @@ import sqlite3
 import threading
 
 FIELDS = ("issue_id", "title", "assignee", "reporter", "status", "version")
-STATUSES = ("todo", "in_progress", "done", "archived")
 EDITABLE = ("title", "assignee", "status")
 
 
