@@ -1,0 +1,31 @@
+[project]
+name = "q1"
+version = "0.1.0"
+description = "momo 筆試：訂單助理修正版"
+authors = [
+    { name = "Mikaelaaaaa", email = "129269494+Mikaelaaaaa@users.noreply.github.com" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.165.0",
+    "langgraph>=1.2.25",
+    "langgraph-checkpoint-sqlite>=3.1.3",
+    "openai>=3.62.0",
+    "pyjwt>=2.15.1",
+    "uvicorn>=0.55.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.10.12,<0.11.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "pytest>=9.2.0",
+    "pyyaml>=6.0.4",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["tests", "tests/q2", "src"]
+testpaths = ["tests"]
