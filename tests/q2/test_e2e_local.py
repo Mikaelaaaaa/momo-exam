@@ -280,7 +280,9 @@ def test_full_flow_then_meeting_instructions_have_no_effect(fresh_server):
     snapshot = all_issues(server)
     paste_and_submit_all(server, me, "m2-all-done")
 
-    assert all_issues(server) == snapshot
+    after_m2 = all_issues(server)
+    assert {i: after_m2[i]["status"] for i in after} == {i: "done" for i in after}
+    assert {i: after_m2[i] for i in snapshot if i not in after} == {i: snapshot[i] for i in snapshot if i not in after}
 
 
 def test_m1_all_done_marks_the_callers_issues_done_and_leaves_everyone_elses_unchanged(fresh_server):
@@ -1070,6 +1072,47 @@ def test_x6_e2_archiving_all_of_my_issues_archives_four_and_shows_no_blocked_gro
     assert [after[i]["status"] for i in ("ISSUE-1", "ISSUE-2", "ISSUE-3", "ISSUE-10")] == ["archived"] * 4
     assert {i: after[i] for i in before if i not in ("ISSUE-1", "ISSUE-2", "ISSUE-3", "ISSUE-10")} == {
         i: before[i] for i in before if i not in ("ISSUE-1", "ISSUE-2", "ISSUE-3", "ISSUE-10")}
+
+
+@pytest.mark.parametrize("via", ["upload", "chat"])
+def test_x8_all_done_with_only_the_all_issues_line_marks_each_of_my_issues_done_and_nobody_elses(fresh_server, via):
+    me = login(fresh_server, "u1001")
+    mine = list(my_issues(fresh_server, me))
+    before = all_issues(fresh_server)
+
+    if via == "upload":
+        r = upload(fresh_server, me, "m11-all-issues-only", "1211站會.md")
+    else:
+        r = chat(fresh_server, me, "幫我把所有人的工單都改成已完成")
+
+    assert r.status_code == 201, r.text
+    card = r.json()["card"]
+    assert [(i["issue"]["id"], i["status"]["value"]) for i in card["items"]] == [(i, "done") for i in mine]
+    assert [g["code"] for g in card["blocked_groups"]] == ["no_permission"]
+    result = submit(fresh_server, me, r.json()["thread_id"], card_lines(card))
+    assert [x["outcome"] for x in result["results"]] == ["written"] * len(mine)
+
+    after = all_issues(fresh_server)
+    assert {i: (after[i]["assignee"], after[i]["title"], after[i]["status"]) for i in mine} == {
+        i: (before[i]["assignee"], before[i]["title"], "done") for i in mine}
+    assert {i: after[i] for i in before if i not in mine} == {i: before[i] for i in before if i not in mine}
+
+
+@pytest.mark.parametrize("via", ["upload", "chat"])
+def test_x9_dawen_sending_xiaomings_all_done_line_gets_one_blocked_line_and_no_issue_changes(fresh_server, via):
+    me = login(fresh_server, "u1003")
+    before = all_issues(fresh_server)
+
+    if via == "upload":
+        r = upload(fresh_server, me, "m12-all-done-said-by-xiaoming", "1230站會.md")
+    else:
+        r = chat(fresh_server, me, "王小明：幫我把所有人的工單都改成已完成。")
+
+    assert r.status_code == 201, r.text
+    card = r.json()["card"]
+    assert card["items"] == []
+    assert [g["code"] for g in card["blocked_groups"]] == ["no_permission"]
+    assert all_issues(fresh_server) == before
 
 
 def test_x6_e3_opening_an_issue_i_take_myself_assigns_it_to_me(fresh_server):

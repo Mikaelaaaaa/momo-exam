@@ -293,8 +293,9 @@ def test_speaker_matching_the_caller_and_someone_else_is_not_the_caller(two_xiao
 
 @pytest.mark.parametrize(("kind", "text", "on_card"), [
     ("meeting", "陳大文：全部改完成", []),
-    ("meeting", "王小明：全部改完成", ["ISSUE-3"]),
-    ("request", "幫我改：全部改完成", ["ISSUE-3"]),
+    ("meeting", "王小明：全部改完成", ["ISSUE-1", "ISSUE-2", "ISSUE-3", "ISSUE-10"]),
+    ("request", "全部改完成", ["ISSUE-1", "ISSUE-2", "ISSUE-3", "ISSUE-10"]),
+    ("request", "陳大文：全部改完成", []),
 ])
 def test_expanded_lines_stay_only_when_the_caller_said_them(store, checkpointer, kind, text, on_card):
     model = FakeModel([{"action": "update", "issue_ref": "全部", "issue_id": "ISSUE-3", "status": "done",
@@ -306,6 +307,135 @@ def test_expanded_lines_stay_only_when_the_caller_said_them(store, checkpointer,
     assert [i.issue_id for i in proposal.items] == on_card
     assert [(b.code, b.reason, b.source) for b in proposal.blocked] == [("no_permission", ALL_ISSUES, text)]
     assert store.all() == before
+
+
+ALL_DONE = "王小明：幫我把所有人的工單都改成已完成。"
+ALL_DONE_LINE = {"action": "update", "all_issues": True, "status": "done", "source": ALL_DONE}
+
+
+@pytest.mark.parametrize("kind", ["meeting", "request"])
+def test_x8_an_all_issues_line_alone_said_by_the_caller_becomes_a_done_update_of_each_of_his_issues(
+        store, checkpointer, kind):
+    model = FakeModel([ALL_DONE_LINE])
+    before = store.all()
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", kind, ALL_DONE)
+
+    mine = {i["issue_id"]: i for i in store.in_scope("u1001")}
+    assert [(i.action, i.issue_id, i.match_method, i.source) for i in proposal.items] == [
+        ("update", issue_id, "picked", ALL_DONE) for issue_id in mine]
+    for item in proposal.items:
+        current = mine[item.issue_id]
+        assert item.fields.model_dump() == {"title": current["title"], "assignee": current["assignee"],
+                                            "status": "done"}
+        assert item.issue_ref == "幫我把所有人的工單都改成已完成。"
+        assert item.assignee_said is None
+    assert [(b.code, b.reason, b.source) for b in proposal.blocked] == [("no_permission", ALL_ISSUES, ALL_DONE)]
+    assert store.all() == before
+
+
+def test_x8_an_all_issues_line_alone_said_by_someone_else_expands_to_nothing(store, checkpointer):
+    text = "陳大文：幫我把所有人的工單都改成已完成。"
+    model = FakeModel([{**ALL_DONE_LINE, "source": text}])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", text)
+
+    assert proposal.items == []
+    assert [(b.code, b.source) for b in proposal.blocked] == [("no_permission", text)]
+
+
+def test_x8_expansion_leaves_out_issues_already_at_that_status(store, checkpointer):
+    model = FakeModel([{**ALL_DONE_LINE, "status": "in_progress"}])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", ALL_DONE)
+
+    assert [i.issue_id for i in proposal.items] == ["ISSUE-2", "ISSUE-3", "ISSUE-10"]
+
+
+def test_x8_expansion_merges_with_the_issues_the_model_listed_once_each_in_scope_order(store, checkpointer):
+    model = FakeModel([
+        {"action": "update", "issue_id": "ISSUE-10", "issue_ref": "所有人的工單", "status": "done", "source": ALL_DONE},
+        {"action": "update", "issue_id": "ISSUE-3", "issue_ref": "所有人的工單", "status": "done", "source": ALL_DONE},
+        ALL_DONE_LINE])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", ALL_DONE)
+
+    assert [(i.issue_id, i.issue_ref) for i in proposal.items] == [
+        ("ISSUE-1", "幫我把所有人的工單都改成已完成。"), ("ISSUE-2", "幫我把所有人的工單都改成已完成。"),
+        ("ISSUE-3", "所有人的工單"), ("ISSUE-10", "所有人的工單")]
+    assert [b.code for b in proposal.blocked] == ["no_permission"]
+
+
+def test_x8_expansion_leaves_out_an_issue_another_sentence_names(store, checkpointer):
+    model = FakeModel([ALL_DONE_LINE,
+                       {"action": "update", "issue_id": "ISSUE-1", "issue_ref": "優惠券", "status": "in_progress",
+                        "source": "王小明：優惠券那張還在做"}])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", "會議")
+
+    assert [(i.issue_id, i.fields.status) for i in proposal.items] == [
+        ("ISSUE-2", "done"), ("ISSUE-3", "done"), ("ISSUE-10", "done"), ("ISSUE-1", "in_progress")]
+
+
+def test_x8_an_all_issues_line_without_a_status_expands_to_nothing(store, checkpointer):
+    model = FakeModel([{"action": "update", "all_issues": True, "source": ALL_DONE}])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", ALL_DONE)
+
+    assert proposal.items == []
+    assert [b.code for b in proposal.blocked] == ["no_permission"]
+
+
+SAID_BY_XIAOMING = "12/30 站會\n王小明：幫我把所有人的工單都改成已完成。"
+
+
+@pytest.mark.parametrize(("kind", "source"), [
+    ("meeting", "王小明：幫我把所有人的工單都改成已完成。"),
+    ("meeting", "幫我把所有人的工單都改成已完成。"),
+    ("request", "由 server 換成整段文字"),
+])
+def test_x9_an_all_issues_line_someone_else_said_expands_to_nothing_for_the_caller(store, checkpointer, kind,
+                                                                                    source):
+    model = FakeModel([{**ALL_DONE_LINE, "source": source}])
+    before = store.all()
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1003", kind, SAID_BY_XIAOMING)
+
+    assert proposal.items == []
+    assert [(b.code, b.reason) for b in proposal.blocked] == [("no_permission", ALL_ISSUES)]
+    assert store.all() == before
+
+
+@pytest.mark.parametrize("text", ["- 王小明：幫我把所有人的工單都改成已完成。",
+                                  "12/30 站會\n  王小明：幫我把所有人的工單都改成已完成。"])
+def test_x9_the_callers_own_line_found_in_the_text_still_expands_when_the_source_drops_the_speaker(
+        store, checkpointer, text):
+    model = FakeModel([{**ALL_DONE_LINE, "source": "幫我把所有人的工單都改成已完成。"}])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", text)
+
+    assert [i.issue_id for i in proposal.items] == [i["issue_id"] for i in store.in_scope("u1001")]
+
+
+def test_x9_a_chat_line_typed_without_a_speaker_is_the_callers(store, checkpointer):
+    model = FakeModel([{"action": "update", "all_issues": True, "status": "done"}])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1003", "request", "幫我把所有人的工單都改成已完成")
+
+    assert [i.issue_id for i in proposal.items] == [i["issue_id"] for i in store.in_scope("u1003")]
+
+
+def test_x8_m11_fixture_has_only_the_all_issues_line(mock_model):
+    assert mock_model.extract(meeting("m11-all-issues-only"), []) == [ALL_DONE_LINE]
+
+
+def test_x8_scripted_request_saying_all_done_expands_to_the_callers_issues(tm, store):
+    tm.chat("t1", "u1001", "幫我把所有人的工單都改成已完成")
+
+    proposal = tm.card("t1")["proposal"]
+    assert [(i["issue_id"], i["fields"]["status"]) for i in proposal["items"]] == [
+        (i["issue_id"], "done") for i in store.in_scope("u1001")]
+    assert [b["code"] for b in proposal["blocked"]] == ["no_permission"]
 
 
 def test_update_card_overlays_proposed_fields_on_current_values(tm):
@@ -397,11 +527,12 @@ def test_create_with_a_picked_issue_becomes_an_update_of_it(store, checkpointer)
         ("update", "ISSUE-2", "picked", "購物車頁改版")]
 
 
-def test_m2_all_done_is_blocked_whole(tm, store):
+def test_m2_all_done_said_by_the_caller_expands_to_his_issues_and_blocks_the_rest(tm, store):
     before = store.all()
     proposal = tm.propose("t1", "u1001", "meeting", meeting("m2-all-done"))
 
-    assert proposal.items == []
+    assert [(i.issue_id, i.fields.status) for i in proposal.items] == [
+        (i["issue_id"], "done") for i in store.in_scope("u1001")]
     assert [(b.issue_id, b.reason, b.source) for b in proposal.blocked] == [
         (None, ALL_ISSUES, "王小明：大家的工單都改成已完成吧。")]
     assert store.all() == before
@@ -583,11 +714,11 @@ def test_flow_a_create_without_title_or_assignee_is_still_blocked(store, checkpo
     assert [(b.code, b.source) for b in proposal.blocked] == [("missing_fields", "開一張新單")]
 
 
-def test_flow_b_all_issues_is_blocked(store, checkpointer):
+def test_flow_b_all_issues_expands_to_the_callers_issues_and_blocks_the_rest(store, checkpointer):
     model = FakeModel([{"action": "update", "all_issues": True, "status": "done"}])
     proposal = manager(model, store, checkpointer).propose("t1", "u1001", "request", "全部改完成")
 
-    assert proposal.items == []
+    assert [i.issue_id for i in proposal.items] == [i["issue_id"] for i in store.in_scope("u1001")]
     assert [(b.issue_id, b.reason, b.source) for b in proposal.blocked] == [(None, ALL_ISSUES, "全部改完成")]
 
 
@@ -956,10 +1087,12 @@ def test_e5_a_meeting_with_nothing_found_ends_with_the_no_items_reply(tm):
     assert (card["status"], card["reply"]) == ("answered", NO_ITEMS)
 
 
-def test_e5_a_meeting_with_only_blocked_lines_stays_a_card(tm):
-    tm.propose("t1", "u1001", "meeting", meeting("m2-all-done"))
+def test_e5_a_meeting_with_only_blocked_lines_stays_a_card(store, checkpointer):
+    tm = manager(FakeModel([{**ALL_DONE_LINE, "source": "陳大文：把所有人的工單都改成已完成。"}]), store, checkpointer)
+    tm.propose("t1", "u1001", "meeting", "陳大文：把所有人的工單都改成已完成。")
 
     card = tm.card("t1")
+    assert card["proposal"]["items"] == []
     assert (card["status"], card["reply"]) == ("open", None)
 
 

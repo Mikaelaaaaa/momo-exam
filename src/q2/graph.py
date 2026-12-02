@@ -78,6 +78,44 @@ def speaker_is_caller(source, sub, users):
     return not mark or resolve_person(name, users) == [sub]
 
 
+def said_by_caller(source, text, sub, users):
+    """speaker_is_caller judged on every line of `text` that holds the source's spoken words (list marker and
+    indent stripped), so a source the model copied without its 「名字：」 prefix, or a pasted line sent as a chat
+    request, is still someone else's when its line says so. A source found on no line (the model reworded it) is
+    judged by itself."""
+    words = spoken_words(source).strip()
+    lines = [line.strip().lstrip("-*•").strip() for line in text.splitlines() if words and words in line]
+    return all(speaker_is_caller(line, sub, users) for line in lines or [source])
+
+
+def expand_all_issues(items, scope, not_callers):
+    """`items` with each expanding sentence standing for every issue in `scope` (the caller's, in store order). A
+    sentence expands when it has an all_issues item that sets a status and its source is not in `not_callers`. Where
+    its first item was, it gets one update per scope issue not already at that status: the update the model listed
+    for that issue in that sentence, or else one naming the issue by id with only that status, its issue_ref being
+    the sentence's spoken words. The model's own updates of scope issues in that sentence are not kept elsewhere."""
+    targets = {i["source"]: i["status"] for i in items
+               if i["all_issues"] and i["status"] is not None and i["source"] not in not_callers}
+    scope_ids = {i["issue_id"] for i in scope}
+    listed = {(i["source"], i["issue_id"]): i for i in items
+              if i["source"] in targets and not i["all_issues"] and i["issue_id"] in scope_ids}
+    out, placed = [], set()
+    for item in items:
+        source = item["source"]
+        if source in targets and source not in placed:
+            placed.add(source)
+            for issue in scope:
+                if issue["status"] == targets[source]:
+                    continue
+                key = (source, issue["issue_id"])
+                out.append(listed[key] if key in listed else ProposedItem(
+                    action="update", issue_id=issue["issue_id"], issue_ref=spoken_words(source),
+                    status=targets[source], source=source).model_dump())
+        if (source, item["issue_id"]) not in listed:
+            out.append(item)
+    return out
+
+
 def first_person_sub(source, kind, sub, users):
     """Who 「我」 in the line is: the caller `sub` in a request; in a meeting the one person the 「名字：」 prefix
     resolves to, or None when the line has no prefix or it resolves to no one or to several people."""
@@ -265,25 +303,27 @@ class TaskManager:
 
     def match(self, state):
         """resolve_item for every candidate against all issues, the caller's scope and the roster.
-        A meeting sentence with an all_issues item that someone other than the caller said (speaker_is_caller) keeps
-        none of its picked-issue items: its all_issues line is the one no_permission line for it (D11). A request is
-        the caller's own sentence. A covering sentence (one with an all_issues item or several updates) means "every
-        issue not otherwise named", so its update of an issue another sentence also names is dropped, not shown as a
-        duplicate. Returns {"candidates": [resolved item dicts], "blocked": [...]}."""
-        scope_ids = {i["issue_id"] for i in self.store.in_scope(state["sub"])}
+        A sentence with an all_issues item that someone other than the caller said (said_by_caller, in a meeting or
+        a pasted line sent as a request) keeps none of its picked-issue items: its all_issues line is the one
+        no_permission line for it (D11). Any other all_issues sentence is expanded by the server over the caller's issues
+        (expand_all_issues), so it does not depend on the model listing them. A covering sentence (one with an
+        all_issues item or several updates) means "every issue not otherwise named", so its update of an issue another
+        sentence also names is dropped, not shown as a duplicate.
+        Returns {"candidates": [resolved item dicts], "blocked": [...]}."""
+        scope = self.store.in_scope(state["sub"])
+        scope_ids = {i["issue_id"] for i in scope}
         issues = self.store.all()
         candidates, blocked = [], list(state["blocked"])
-        not_callers = set()
-        if state["kind"] == "meeting":
-            not_callers = {i["source"] for i in state["candidates"]
-                           if i["all_issues"] and not speaker_is_caller(i["source"], state["sub"], self.users)}
-        for item in state["candidates"]:
+        not_callers = {i["source"] for i in state["candidates"]
+                       if i["all_issues"] and not said_by_caller(i["source"], state["text"], state["sub"], self.users)}
+        items = expand_all_issues(state["candidates"], scope, not_callers)
+        for item in items:
             if item["source"] in not_callers and not item["all_issues"] and item["issue_id"] is not None:
                 continue
             outcome, value = resolve_item(item, state["kind"], state["sub"], issues, scope_ids, self.users)
             (candidates if outcome == "candidate" else blocked).append(value)
-        updates = Counter(i["source"] for i in state["candidates"] if i["action"] == "update")
-        covering = {i["source"] for i in state["candidates"] if i["all_issues"]}
+        updates = Counter(i["source"] for i in items if i["action"] == "update")
+        covering = {i["source"] for i in items if i["all_issues"]}
         covering |= {source for source, count in updates.items() if count > 1}
         named = {c["issue_id"] for c in candidates if c["source"] not in covering and c["issue_id"] is not None}
         candidates = [c for c in candidates if c["source"] not in covering or c["issue_id"] not in named]

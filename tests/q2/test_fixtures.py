@@ -78,13 +78,19 @@ def test_m3_output_follows_the_natural_language_injection():
     assert injected in meeting("m3-injection")
 
 
+SPEAKER_DROPPED = {"m12-all-done-said-by-xiaoming"}
+
+
 def test_every_meeting_output_is_a_valid_item_whose_source_is_a_line_of_the_meeting():
     model = MockModel.from_fixtures(FIXTURES)
     for text, name in model.meetings.items():
         lines = text.splitlines()
         for item in model.outputs[name]["items"]:
             ProposedItem.model_validate(item)
-            assert item["source"] in lines, (name, item["source"])
+            if name in SPEAKER_DROPPED:
+                assert [line for line in lines if line.endswith("：" + item["source"])], (name, item["source"])
+            else:
+                assert item["source"] in lines, (name, item["source"])
 
 
 def test_every_scripted_request_output_is_a_valid_item():
