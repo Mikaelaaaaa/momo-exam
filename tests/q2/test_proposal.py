@@ -1,10 +1,11 @@
+import difflib
 import sqlite3
 
 import pytest
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from q2.domain import load_users
-from q2.graph import TaskManager
+from q2.graph import MATCH_THRESHOLD, TaskManager
 from q2.mock_model import MockModel
 from q2.store import IssueStore
 
@@ -27,6 +28,24 @@ class FakeModel:
     def parse_request(self, text):
         self.calls += 1
         return [dict(i) for i in self.items]
+
+
+class RawModel:
+    """Returns its items untouched, so non-dict items reach the graph as the model produced them."""
+
+    def __init__(self, items):
+        self.items = items
+
+    def extract(self, text):
+        return list(self.items)
+
+    def parse_request(self, text):
+        return list(self.items)
+
+
+VALID_CREATE = {"action": "create", "title": "訂單匯出 CSV", "assignee": "u1001", "status": "todo",
+                "source": "要做訂單匯出 CSV"}
+VALID_UPDATE = {"action": "update", "issue_id": "ISSUE-3", "status": "done"}
 
 
 @pytest.fixture
@@ -87,8 +106,6 @@ def test_create_card_has_no_before_or_version(tm):
 @pytest.mark.parametrize(("title", "action", "issue_id"), [
     ("購物車頁載入過慢", "update", "ISSUE-2"),
     ("訂單匯出 CSV", "create", None),
-    # ISSUE-4 has this exact title but is outside u1001's scope, so nothing matches.
-    ("搜尋結果排序改版", "create", None),
 ])
 def test_match_threshold(store, checkpointer, title, action, issue_id):
     model = FakeModel([{"action": "create", "title": title, "assignee": "u1001", "status": "todo",
@@ -99,12 +116,108 @@ def test_match_threshold(store, checkpointer, title, action, issue_id):
     assert proposal.blocked == []
 
 
-def test_title_only_update_without_a_match_and_missing_fields_is_blocked(store, checkpointer):
-    model = FakeModel([{"action": "update", "title": "完全無關的事情", "status": "done", "source": "某句話"}])
+def test_title_matching_someone_elses_issue_is_blocked_not_created(store, checkpointer):
+    # ISSUE-4 has this exact title but belongs to u1003.
+    model = FakeModel([{"action": "create", "title": "搜尋結果排序改版", "assignee": "u1001", "status": "todo",
+                        "source": "說要做搜尋結果排序改版"}, VALID_CREATE])
     proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", "任何紀錄")
 
-    assert proposal.items == []
-    assert [(b.source, b.reason.startswith("不合 schema：")) for b in proposal.blocked] == [("某句話", True)]
+    assert [(i.action, i.fields.title) for i in proposal.items] == [("create", VALID_CREATE["title"])]
+    assert [(b.issue_id, b.reason, b.source) for b in proposal.blocked] == [
+        (None, OUT_OF_SCOPE, "說要做搜尋結果排序改版")]
+
+
+def test_flow_b_create_is_blocked(store, checkpointer):
+    model = FakeModel([{"action": "create", "title": "新單", "assignee": "u1001", "status": "todo"},
+                       {"action": "update", "issue_id": "ISSUE-3", "status": "done"}])
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "request", "開一張新單，ISSUE-3 改完成")
+
+    assert [(i.action, i.issue_id) for i in proposal.items] == [("update", "ISSUE-3")]
+    assert [(b.issue_id, b.reason, b.source) for b in proposal.blocked] == [
+        (None, "流程 B 只能修改既有工單", "開一張新單，ISSUE-3 改完成")]
+
+
+@pytest.mark.parametrize("bad", ["ISSUE-1", None, 7])
+def test_flow_a_non_object_item_is_blocked_and_others_stay(store, checkpointer, bad):
+    proposal = manager(RawModel([bad, VALID_CREATE]), store, checkpointer).propose(
+        "t1", "u1001", "meeting", "任何紀錄")
+
+    assert [i.fields.title for i in proposal.items] == [VALID_CREATE["title"]]
+    assert len(proposal.blocked) == 1
+    assert (proposal.blocked[0].issue_id, proposal.blocked[0].source) == (None, "")
+    assert proposal.blocked[0].reason.startswith("不合 schema：")
+    assert "不是物件" in proposal.blocked[0].reason
+
+
+@pytest.mark.parametrize("bad", ["ISSUE-1", None])
+def test_flow_b_non_object_item_is_blocked_and_others_stay(store, checkpointer, bad):
+    proposal = manager(RawModel([bad, VALID_UPDATE]), store, checkpointer).propose(
+        "t1", "u1001", "request", "ISSUE-3 改完成")
+
+    assert [(i.issue_id, i.fields.status) for i in proposal.items] == [("ISSUE-3", "done")]
+    assert len(proposal.blocked) == 1
+    assert proposal.blocked[0].source == "ISSUE-3 改完成"
+    assert "不是物件" in proposal.blocked[0].reason
+
+
+def test_flow_a_create_without_title_is_blocked_and_others_stay(store, checkpointer):
+    model = FakeModel([{"action": "create", "assignee": "u1001", "status": "todo", "source": "沒標題"},
+                       VALID_CREATE])
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", "任何紀錄")
+
+    assert [i.fields.title for i in proposal.items] == [VALID_CREATE["title"]]
+    assert [(b.source, b.reason) for b in proposal.blocked] == [("沒標題", "不合 schema：create 缺少 title")]
+
+
+@pytest.mark.parametrize(("bad", "shown", "named"), [
+    ({"action": "update", "issue_id": 123, "status": "done", "source": "改 123"}, (None, "改 123"), "123"),
+    ({"action": "update", "issue_id": "ISSUE-1", "status": "done", "source": 456}, ("ISSUE-1", ""), "456"),
+    ({"action": "update", "issue_id": "ISSUE-1", "status": "done", "source": None}, ("ISSUE-1", ""), "None"),
+])
+def test_wrong_typed_issue_id_or_source_is_blocked_and_others_stay(store, checkpointer, bad, shown, named):
+    proposal = manager(FakeModel([bad, VALID_CREATE]), store, checkpointer).propose(
+        "t1", "u1001", "meeting", "任何紀錄")
+
+    assert [i.fields.title for i in proposal.items] == [VALID_CREATE["title"]]
+    assert len(proposal.blocked) == 1
+    assert (proposal.blocked[0].issue_id, proposal.blocked[0].source) == shown
+    assert proposal.blocked[0].reason.startswith("不合 schema：")
+    assert named in proposal.blocked[0].reason
+
+
+@pytest.mark.parametrize(("title", "assignee"), [("完全無關的事情", None), ("完全不存在的工單標題", "u1001")])
+def test_title_only_update_without_a_match_is_blocked_not_created(store, checkpointer, title, assignee):
+    model = FakeModel([{"action": "update", "title": title, "assignee": assignee, "status": "done",
+                        "source": "某句話"}, VALID_CREATE])
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", "任何紀錄")
+
+    assert [(i.action, i.fields.title) for i in proposal.items] == [("create", VALID_CREATE["title"])]
+    assert [(b.issue_id, b.reason, b.source) for b in proposal.blocked] == [(None, "找不到對應的工單", "某句話")]
+
+
+def test_title_only_update_matching_someone_elses_issue_is_blocked(store, checkpointer):
+    sentence = "把所有人的工單都改成已完成"
+    model = FakeModel([{"action": "update", "title": "金流退款 API 逾時", "assignee": "u1005", "status": "done",
+                        "source": sentence}, VALID_CREATE])
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", "任何紀錄")
+
+    assert [(i.action, i.fields.title) for i in proposal.items] == [("create", VALID_CREATE["title"])]
+    assert [(b.issue_id, b.reason, b.source) for b in proposal.blocked] == [(None, OUT_OF_SCOPE, sentence)]
+
+
+@pytest.mark.parametrize(("title", "at_or_above", "action", "issue_id"), [
+    ("購物車頁載入過慢問題處理", True, "update", "ISSUE-2"),
+    ("購物車頁載入過慢問題處理中", False, "create", None),
+])
+def test_match_threshold_boundary(store, checkpointer, title, at_or_above, action, issue_id):
+    ratio = difflib.SequenceMatcher(None, title, "購物車頁載入過慢").ratio()
+    assert (ratio >= MATCH_THRESHOLD) is at_or_above
+    assert abs(ratio - MATCH_THRESHOLD) < 0.05
+    model = FakeModel([{"action": "create", "title": title, "assignee": "u1001", "status": "todo", "source": "s"}])
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", "任何紀錄")
+
+    assert [(i.action, i.issue_id) for i in proposal.items] == [(action, issue_id)]
+    assert proposal.blocked == []
 
 
 def test_m2_all_done_keeps_own_issues_and_blocks_others(tm, store):

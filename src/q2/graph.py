@@ -12,15 +12,21 @@ from q2.tools import IssueTools
 
 MATCH_THRESHOLD = 0.8
 OUT_OF_SCOPE = "不在你的範圍"
+NO_MATCH = "找不到對應的工單"
+FLOW_B_CREATE = "流程 B 只能修改既有工單"
 
 
 def schema_blocked(item, detail):
-    return Blocked(issue_id=item.get("issue_id"), source=item.get("source", ""),
+    # A wrong-typed issue_id or source is only shown as empty; the reason already names the bad value.
+    issue_id, source = item.get("issue_id"), item.get("source", "")
+    return Blocked(issue_id=issue_id if isinstance(issue_id, str) else None,
+                   source=source if isinstance(source, str) else "",
                    reason=f"不合 schema：{detail}").model_dump()
 
 
 def error_detail(error):
-    return "；".join(f"{'.'.join(map(str, e['loc']))} {e['msg']}" for e in error.errors())
+    return "；".join(f"{'.'.join(map(str, e['loc']))} {e['msg']}"
+                     + ("" if e["type"] == "missing" else f"（值：{e['input']!r}）") for e in error.errors())
 
 
 def semantic_problem(item, users):
@@ -37,10 +43,11 @@ def create_problem(item):
     return f"create 缺少 {', '.join(missing)}" if missing else None
 
 
-def best_match(title, issues):
-    """The in-scope issue whose title is most similar, if it reaches MATCH_THRESHOLD."""
-    scored = [(difflib.SequenceMatcher(None, title, i["title"]).ratio(), i) for i in issues]
-    ratio, issue = max(scored, key=itemgetter(0), default=(0.0, None))
+def best_match(title, issues, scope_ids):
+    """The issue whose title is most similar, if it reaches MATCH_THRESHOLD; on a tie the in-scope issue wins."""
+    scored = [(difflib.SequenceMatcher(None, title, i["title"]).ratio(), i["issue_id"] in scope_ids, i)
+              for i in issues]
+    ratio, _, issue = max(scored, key=itemgetter(0, 1), default=(0.0, False, None))
     return issue if ratio >= MATCH_THRESHOLD else None
 
 
@@ -82,10 +89,17 @@ class TaskManager:
         if state["kind"] == "meeting":
             raw_items = self.model.extract(state["text"])
         else:
-            # A request is one sentence from the user, so that sentence is the source of what was parsed from it.
-            raw_items = [{**raw, "source": state["text"]} for raw in self.model.parse_request(state["text"])]
+            raw_items = self.model.parse_request(state["text"])
         candidates, blocked = [], []
         for raw in raw_items:
+            if not isinstance(raw, dict):
+                source = "" if state["kind"] == "meeting" else state["text"]
+                blocked.append(Blocked(issue_id=None, source=source,
+                                       reason=f"不合 schema：item 不是物件（值：{raw!r}）").model_dump())
+                continue
+            if state["kind"] == "request":
+                # A request is one sentence from the user, so that sentence is the source of what was parsed from it.
+                raw = {**raw, "source": state["text"]}
             try:
                 item = ProposedItem.model_validate(raw).model_dump()
             except ValidationError as e:
@@ -102,20 +116,28 @@ class TaskManager:
         return "match" if state["kind"] == "meeting" else "check"
 
     def match(self, state):
-        """For each candidate without issue_id, compare its title with the caller's in-scope issues by
-        difflib.SequenceMatcher ratio; at or above MATCH_THRESHOLD it becomes an update of that issue, otherwise a
-        create. Returns {"candidates": [...]}."""
-        scope = self.store.in_scope(state["sub"])
-        candidates = []
+        """For each candidate without issue_id, compare its title with every issue by difflib.SequenceMatcher ratio.
+        A best match at or above MATCH_THRESHOLD in the caller's scope becomes an update of that issue; one outside
+        the scope is blocked 不在你的範圍 without naming the issue. With no match a model create stays a create and a
+        model update is blocked 找不到對應的工單. Returns {"candidates": [...], "blocked": [...]}."""
+        scope_ids = {i["issue_id"] for i in self.store.in_scope(state["sub"])}
+        issues = self.store.all()
+        candidates, blocked = [], list(state["blocked"])
         for item in state["candidates"]:
-            if item["issue_id"] is None:
-                issue = best_match(item["title"], scope)
-                if issue is None:
-                    item = {**item, "action": "create"}
-                else:
-                    item = {**item, "action": "update", "issue_id": issue["issue_id"]}
-            candidates.append(item)
-        return {"candidates": candidates}
+            # Without a title only a create can be here (parse blocks such an update); check blocks it as incomplete.
+            if item["issue_id"] is not None or item["title"] is None:
+                candidates.append(item)
+                continue
+            issue = best_match(item["title"], issues, scope_ids)
+            if issue is None and item["action"] == "create":
+                candidates.append(item)
+            elif issue is None:
+                blocked.append(Blocked(issue_id=None, source=item["source"], reason=NO_MATCH).model_dump())
+            elif issue["issue_id"] in scope_ids:
+                candidates.append({**item, "action": "update", "issue_id": issue["issue_id"]})
+            else:
+                blocked.append(Blocked(issue_id=None, source=item["source"], reason=OUT_OF_SCOPE).model_dump())
+        return {"candidates": candidates, "blocked": blocked}
 
     def check(self, state):
         """Build the Proposal: updates of issues outside the caller's scope (or that do not exist) go to blocked with
@@ -124,6 +146,9 @@ class TaskManager:
         scope = {i["issue_id"]: i for i in self.store.in_scope(state["sub"])}
         items, blocked = [], list(state["blocked"])
         for item in state["candidates"]:
+            if item["action"] == "create" and state["kind"] == "request":
+                blocked.append(Blocked(issue_id=None, source=item["source"], reason=FLOW_B_CREATE).model_dump())
+                continue
             if item["action"] == "create":
                 problem = create_problem(item)
                 if problem is not None:
