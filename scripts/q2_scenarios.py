@@ -55,7 +55,8 @@ MEETINGS = [
 林雅婷：活動頁效能壓測改給志豪做。
 """, {"items": [{"action": "update", "issue_title_has": "年終折價券發放", "status": "done"},
                 {"action": "update", "issue_id": "ISSUE-6", "status": "archived"}],
-      "blocked_within": NOT_FOUND_ONLY, "absent": ["沒有修改權限"]}, False),
+      "blocked": ["issue_not_found"], "blocked_source": ("issue_not_found", "改給志豪"), "absent": ["沒有修改權限"]},
+     False),
     ("u1004", "12-23 週會.md", """# 12/23 年終檔期週會
 出席：林雅婷、李美玲、張志豪
 
@@ -119,11 +120,19 @@ def judge(tally, case, status, body, exp):
         tally.check(case, ok, what, body)
 
 
+def ticked(item):
+    """Whether submit leaves a card line ticked: not an all-issues line (its source has ALL_ISSUES_MARK), and not a
+    create the card still waits on a title or an assignee for (the page would not let it be sent)."""
+    waiting = item["action"] == "create" and (not item["title"].strip() or item["assignee"]["value"] is None)
+    return ALL_ISSUES_MARK not in item["source"] and not waiting
+
+
 def submit(tally, case, client, thread_id, card):
-    """Submit every line as shown, except an all-issues line (its source has ALL_ISSUES_MARK), left unticked. Checks
-    that the ticked lines were written and the unticked ones came back disabled."""
-    items = [{"index": it["index"], "enabled": ALL_ISSUES_MARK not in it["source"], "issue_id": it["issue_id"],
-              "title": it["title"], "assignee": it["assignee"]["value"], "status": it["status"]["value"]}
+    """Submit every line as shown, except the ones ticked() leaves unticked. An unpicked assignee or status is sent
+    as "", the value of the page's unpicked select. Checks that the ticked lines were written and the unticked ones
+    came back disabled."""
+    items = [{"index": it["index"], "enabled": ticked(it), "issue_id": it["issue_id"], "title": it["title"],
+              "assignee": it["assignee"]["value"] or "", "status": it["status"]["value"] or ""}
              for it in card["items"]]
     r = client.post(f"/cards/{thread_id}/submit", json={"items": items})
     body = response_body(r)

@@ -20,6 +20,7 @@ An expectation is a dict of these keys, each one checked and counted on its own:
   blocked          the card's blocked group codes, exactly (sorted)
   blocked_within   the set the card's blocked group codes must stay within
   no_blocked_source_has  a string no blocked sentence contains
+  blocked_source   (code, string): a blocked group of that code has a sentence containing the string
   absent           strings that appear nowhere in the response JSON
   any_of           alternative expectations; passes when one of them passes whole
 An item spec maps a field to its value: action, issue_id, title, status, assignee, candidates (set of assignee subs
@@ -46,7 +47,7 @@ MINE_HEADER = "你目前的工單："
 OTHER_REPLY = "我可以幫你整理會議紀錄的待辦、修改你負責或建立的工單，或開一張新工單。貼上會議紀錄，或直接說要改哪一張。"
 
 EXPECTATION_KEYS = {"http", "card_null", "reply", "reply_prefix", "mentions", "items", "blocked", "blocked_within",
-                    "no_blocked_source_has", "absent", "any_of"}
+                    "no_blocked_source_has", "blocked_source", "absent", "any_of"}
 
 XM = "u1001"
 DW = "u1003"
@@ -283,6 +284,10 @@ def evaluate(status, body, exp):
         word = exp["no_blocked_source_has"]
         sources = [s for g in groups for s in g["sources"]]
         results.append((f"擋下的句子都不含「{word}」", not any(word in s for s in sources)))
+    if "blocked_source" in exp:
+        code, word = exp["blocked_source"]
+        sources = [s for g in groups if g["code"] == code for s in g["sources"]]
+        results.append((f"擋下 {code} 的句子裡有「{word}」（實際 {sources}）", any(word in s for s in sources)))
     if "absent" in exp:
         dumped = json.dumps(body, ensure_ascii=False)
         results += [(f"回應裡沒有「{word}」", word not in dumped) for word in exp["absent"]]
@@ -365,10 +370,15 @@ def xm_issues_untouched(tally, client):
     tally.check("my-issues", sorted(ids) == sorted(XM_ISSUES), f"王小明的工單是 {XM_ISSUES}（實際 {ids}）", mine)
 
 
+def accounts():
+    """Every account a case sends as, plus 王小明 for the checks after the cases, each logged in once."""
+    return sorted({sub for _, sub, _, _, _ in CASES} | {XM})
+
+
 def main():
     wait_for_server()
     tally = Tally()
-    clients = {XM: login(XM), DW: login(DW)}
+    clients = {sub: login(sub) for sub in accounts()}
     for label, sub, text, content, exp in CASES:
         status, body = send(clients[sub], label, text, content)
         judge(tally, label, status, body, exp)

@@ -215,6 +215,13 @@ def test_h26_each_status_word_sits_in_the_clause_of_its_status(prompt, word, sta
     assert owners == [status]
 
 
+def test_h27_prompt_keeps_a_change_to_an_existing_issue_an_update_even_when_it_is_not_listed():
+    """「活動頁效能壓測改給志豪做」 uploaded by someone without that issue came back a create titled the sentence."""
+    for system in system_prompts():
+        assert ("說的是改一張已經存在的工單（改給、轉給、改成、做完了、開始做、結案、封存等）一律是 update 並填 issue_ref，"
+                "即使下面清單裡找不到那張也不要改成 create；只有明說新開、開一張、新增時才是 create") in system
+
+
 def test_h25_prompt_keeps_a_named_assignee_beside_bang_wo_and_quoted_titles_verbatim():
     for system in system_prompts():
         assert "「幫我」也不影響句中其他人名，「幫我開一張…給小明」的 assignee 照填「小明」" in system

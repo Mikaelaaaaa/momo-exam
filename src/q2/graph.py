@@ -20,6 +20,7 @@ ISSUE_ID = re.compile(r"ISSUE-\d+")
 # A name of non-digit, non-space characters before a full- or half-width colon; the digit rule keeps 「10:30」 a time.
 SPEAKER = re.compile(r"([^\s\d：:]+)\s*[：:]\s*")
 QUOTED = re.compile(r"「([^」]*)」")
+NOT_WORD = re.compile(r"[\W_]+")
 
 # shortcut: one in-process lock per thread_id kept for the process lifetime, fine for a single pod; with several pods
 # only the store's claim keeps a second submit from writing, so move this to a store-side lock then.
@@ -64,12 +65,15 @@ def spoken_words(source):
     return speaker_line(source)[1]
 
 
-def spoken_title(title, source):
+def spoken_title(title, source, users):
     """The title a create may have: only words its own sentence (spoken_words) says, never one the model made up.
     A sentence quoting 「…」 names the title: the quote equal to `title` after removing whitespace, else the only
     quote, else "" when it quotes several. Without a quote, `title` when its sentence contains it (whitespace
-    removed), else "". "" leaves the title for the user to fill on the card; None stays None."""
-    words = spoken_words(source)
+    removed). When the line's speaker is someone on the roster (`users`), the title must also be more than the whole
+    sentence, punctuation aside: 「林雅婷：活動頁效能壓測改給志豪做。」 copied whole is a reassignment the model read
+    as a create, so "". A line without a roster speaker (「幫我開一張新單：結帳頁加上發票載具欄位」, a meeting line that
+    is only a to-do) may be the title alone. "" leaves the title for the user to fill on the card; None stays None."""
+    speaker, words = speaker_line(source)
     quoted = [q.strip() for q in QUOTED.findall(words) if q.strip()]
     if quoted:
         same = [q for q in quoted if title is not None and compact(q) == compact(title)]
@@ -78,7 +82,11 @@ def spoken_title(title, source):
         return quoted[0] if len(quoted) == 1 else ""
     if title is None:
         return None
-    return title if compact(title) and compact(title) in compact(words) else ""
+    said = compact(title)
+    if not said or said not in compact(words):
+        return ""
+    whole = NOT_WORD.sub("", title) == NOT_WORD.sub("", words)
+    return "" if whole and speaker is not None and resolve_person(speaker, users) else title
 
 
 def which_issue(issues):
@@ -234,7 +242,7 @@ def resolve_item(item, kind, sub, scope, users):
     if picked is not None and picked not in {i["issue_id"] for i in scope}:
         return "blocked", blocked_line(None, item, OUT_OF_SCOPE, "issue_not_found")
     if item["action"] == "create" and picked is None:
-        item = {**item, "title": spoken_title(item["title"], item["source"])}
+        item = {**item, "title": spoken_title(item["title"], item["source"], users)}
     asked_to_open = item["action"] == "create" and kind == "request" and picked is None
     if asked_to_open and item["title"] is None:
         item = {**item, "title": ""}

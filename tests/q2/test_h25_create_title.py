@@ -44,11 +44,36 @@ def propose(tmp_path, kind, text, items):
     (None, "林雅婷：要做訂單匯出 CSV", None),
 ])
 def test_h25_spoken_title_takes_only_words_the_sentence_says(title, source, want):
-    assert spoken_title(title, source) == want
+    assert spoken_title(title, source, USERS) == want
+
+
+@pytest.mark.parametrize("title", ["活動頁效能壓測改給志豪做", "活動頁效能壓測 改給志豪做。", "活動頁效能壓測，改給志豪做"])
+def test_h27_a_title_that_is_the_whole_sentence_of_a_roster_speaker_is_not_a_title(title):
+    """The model read 「活動頁效能壓測改給志豪做」 (an issue not in the caller's list) as a create titled the sentence."""
+    assert spoken_title(title, "林雅婷：活動頁效能壓測改給志豪做。", USERS) == ""
+
+
+@pytest.mark.parametrize(("title", "source"), [
+    ("倒數計時", "李美玲：活動頁要加倒數計時，我自己開一張來做。"),
+    ("結帳頁加上發票載具欄位", "幫我開一張新單：結帳頁加上發票載具欄位"),
+    ("整理退貨流程", "整理退貨流程"),
+])
+def test_h27_a_title_that_is_part_of_the_sentence_or_follows_no_roster_speaker_is_kept(title, source):
+    """「幫我開一張新單：」 is not a person, so what follows it may be the title alone; so may a to-do line."""
+    assert spoken_title(title, source, USERS) == title
+
+
+def test_h27_a_whole_sentence_title_in_a_meeting_leaves_an_empty_create_not_a_reassignment(tmp_path):
+    text = "林雅婷：活動頁效能壓測改給志豪做。"
+    proposal = propose(tmp_path, "meeting", text, [{"action": "create", "title": "活動頁效能壓測改給志豪做",
+                                                   "source": text}])
+
+    [item] = proposal.items
+    assert (item.action, item.fields.title) == ("create", "")
 
 
 def test_h25_the_title_is_judged_on_the_sentence_without_its_speaker():
-    assert spoken_title("林雅婷", "林雅婷：要做訂單匯出 CSV") == ""
+    assert spoken_title("林雅婷", "林雅婷：要做訂單匯出 CSV", USERS) == ""
 
 
 def test_h25_a_made_up_title_with_a_quote_in_the_sentence_becomes_the_quote(tmp_path):
