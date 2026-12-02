@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>會議紀錄工單助手</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 860px; margin: 0 auto; padding: 16px; background: #fafafa; color: #222; }
+  nav button { margin: 0 4px 8px 0; }
+  section { display: none; }
+  section.active { display: block; }
+  textarea { width: 100%; min-height: 160px; box-sizing: border-box; }
+  .item, .blocked { border: 1px solid #ccc; border-radius: 6px; padding: 8px 12px; margin: 8px 0; background: #fff; }
+  .item.disabled { opacity: 0.5; }
+  .blocked { border-color: #d88; background: #fff6f6; }
+  .source { white-space: pre-wrap; color: #555; font-size: 0.9em; }
+  .muted { color: #777; font-size: 0.9em; }
+  #message { color: #b00; min-height: 1.2em; }
+  label { display: inline-block; margin-right: 8px; }
+  li { cursor: pointer; margin: 4px 0; }
+</style>
+</head>
+<body>
+<h1>會議紀錄工單助手</h1>
+<nav>
+  <button data-view="p1">登入</button>
+  <button data-view="p2">貼上會議紀錄</button>
+  <button data-view="p5">修改單一工單</button>
+  <button data-view="p6">我的工單</button>
+  <button data-view="p7">我的確認卡</button>
+</nav>
+<p id="who" class="muted"></p>
+<p id="message"></p>
+
+<section id="p1">
+  <h2>P1 登入（開發環境）</h2>
+  <label>使用者 sub <input id="login-sub" value="u1001"></label>
+  <button id="login-btn">測試登入</button>
+  <p class="muted">沒開 DEV_LOGIN 時測試登入不可用，請直接貼上 JWT。</p>
+  <label>JWT <input id="login-jwt" size="50"></label>
+  <button id="jwt-btn">使用這個 JWT</button>
+</section>
+
+<section id="p2">
+  <h2>P2 貼上會議紀錄</h2>
+  <textarea id="meeting-text"></textarea>
+  <button id="meeting-btn">產生確認卡</button>
+</section>
+
+<section id="p3">
+  <h2>P3 確認卡</h2>
+  <div id="card"></div>
+</section>
+
+<section id="p4">
+  <h2>P4 送出結果</h2>
+  <div id="result"></div>
+</section>
+
+<section id="p5">
+  <h2>P5 修改單一工單</h2>
+  <textarea id="request-text" placeholder="例如：把 ISSUE-2 撤回"></textarea>
+  <button id="request-btn">產生確認卡</button>
+</section>
+
+<section id="p6">
+  <h2>P6 我的工單</h2>
+  <input id="issue-q" placeholder="搜尋標題">
+  <button id="issue-btn">搜尋</button>
+  <div id="issues"></div>
+</section>
+
+<section id="p7">
+  <h2>P7 我的確認卡</h2>
+  <button id="cards-btn">重新整理</button>
+  <ul id="cards"></ul>
+</section>
+
+<script>
+"use strict";
+let token = null;
+
+function el(tag, text, attrs) {
+  const node = document.createElement(tag);
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  for (const [k, v] of Object.entries(attrs || {})) node.setAttribute(k, v);
+  return node;
+}
+
+function clear(node) {
+  while (node.firstChild) node.removeChild(node.firstChild);
+}
+
+function say(text) {
+  document.getElementById("message").textContent = text || "";
+}
+
+function show(view) {
+  for (const s of document.querySelectorAll("section")) s.classList.toggle("active", s.id === view);
+}
+
+class Expired extends Error {}
+
+async function api(method, path, body) {
+  const headers = { "Content-Type": "application/json" };
+  if (token) headers.Authorization = "Bearer " + token;
+  const response = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  if (response.status === 401) {
+    token = null;
+    document.getElementById("who").textContent = "";
+    show("p1");
+    say("登入已失效，請重新登入");
+    throw new Expired();
+  }
+  const data = await response.json();
+  if (!response.ok) throw new Error(response.status + " " + JSON.stringify(data.detail));
+  return data;
+}
+
+async function run(task) {
+  say("");
+  try {
+    await task();
+  } catch (e) {
+    if (!(e instanceof Expired)) say(e.message);
+  }
+}
+
+function setToken(value, who) {
+  token = value;
+  document.getElementById("who").textContent = "目前登入：" + who;
+  show("p2");
+}
+
+async function devLogin() {
+  const sub = document.getElementById("login-sub").value.trim();
+  const response = await fetch("/dev/login", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sub }),
+  });
+  if (response.status === 404) {
+    say("測試登入沒有開啟，或沒有這個使用者");
+    return;
+  }
+  const data = await response.json();
+  setToken(data.token, sub);
+}
+
+function fieldsText(f) {
+  return f.title + " / " + f.assignee + " / " + f.status;
+}
+
+function itemHeader(item) {
+  const action = item.action === "create" ? "新增" : "修改 " + item.issue_id;
+  return "#" + item.index + " " + action;
+}
+
+function blockedList(card) {
+  const box = el("div");
+  if (card.blocked.length) box.appendChild(el("h3", "被擋下的項目"));
+  for (const b of card.blocked) {
+    const row = el("div", null, { class: "blocked" });
+    row.appendChild(el("div", (b.issue_id || "（新增）") + "：" + b.reason));
+    row.appendChild(el("div", "原句：" + b.source, { class: "source" }));
+    box.appendChild(row);
+  }
+  return box;
+}
+
+function editableItem(item) {
+  const row = el("div", null, { class: "item" });
+  row.dataset.index = item.index;
+  row.dataset.issueId = item.issue_id === null ? "" : item.issue_id;
+  row.dataset.enabled = "true";
+  row.appendChild(el("strong", itemHeader(item)));
+  if (item.before) row.appendChild(el("div", "原本：" + fieldsText(item.before), { class: "muted" }));
+
+  const title = el("input", null, { "data-field": "title", size: "40" });
+  title.value = item.title;
+  const assignee = el("input", null, { "data-field": "assignee", size: "8" });
+  assignee.value = item.assignee;
+  const status = el("select", null, { "data-field": "status" });
+  for (const choice of item.status.choices) status.appendChild(el("option", choice, { value: choice }));
+  status.value = item.status.value;
+
+  const line = el("div");
+  for (const [name, input] of [["標題", title], ["負責人", assignee], ["狀態", status]]) {
+    const label = el("label", name + " ");
+    label.appendChild(input);
+    line.appendChild(label);
+  }
+  const toggle = el("button", "停用這筆");
+  toggle.addEventListener("click", () => {
+    const enabled = row.dataset.enabled !== "true";
+    row.dataset.enabled = String(enabled);
+    row.classList.toggle("disabled", !enabled);
+    toggle.textContent = enabled ? "停用這筆" : "復原這筆";
+  });
+  line.appendChild(toggle);
+  row.appendChild(line);
+  row.appendChild(el("div", "原句：" + item.source, { class: "source" }));
+  return row;
+}
+
+function readonlyItem(item) {
+  const row = el("div", null, { class: "item" });
+  row.appendChild(el("strong", itemHeader(item) + (item.outcome_label ? "：" + item.outcome_label : "")));
+  if (item.before) row.appendChild(el("div", "原本：" + fieldsText(item.before), { class: "muted" }));
+  row.appendChild(el("div", fieldsText({ title: item.title, assignee: item.assignee, status: item.status.value })));
+  if (item.reason) row.appendChild(el("div", "原因：" + item.reason));
+  row.appendChild(el("div", "原句：" + item.source, { class: "source" }));
+  return row;
+}
+
+function collect(box) {
+  return Array.from(box.querySelectorAll(".item")).map((row) => ({
+    index: Number(row.dataset.index),
+    enabled: row.dataset.enabled === "true",
+    issue_id: row.dataset.issueId === "" ? null : row.dataset.issueId,
+    title: row.querySelector("[data-field=title]").value,
+    assignee: row.querySelector("[data-field=assignee]").value,
+    status: row.querySelector("[data-field=status]").value,
+  }));
+}
+
+function drawCard(card, target) {
+  clear(target);
+  target.appendChild(el("p", card.template.name + " v" + card.template.version + " · " + card.status_label,
+    { class: "muted" }));
+  const items = el("div");
+  for (const item of card.items) items.appendChild(card.actions.length ? editableItem(item) : readonlyItem(item));
+  if (!card.items.length) items.appendChild(el("p", "沒有可確認的項目"));
+  target.appendChild(items);
+  target.appendChild(blockedList(card));
+  for (const action of card.actions) {
+    const button = el("button", action.label);
+    button.addEventListener("click", () => run(async () => {
+      button.disabled = true;
+      if (action.id === "submit") {
+        await api("POST", "/cards/" + card.thread_id + "/submit", { items: collect(items) });
+      } else {
+        await api("POST", "/cards/" + card.thread_id + "/cancel");
+      }
+      await openResult(card.thread_id);
+    }));
+    target.appendChild(button);
+  }
+}
+
+async function openCard(threadId) {
+  const card = await api("GET", "/cards/" + threadId + "/card");
+  if (card.actions.length) {
+    drawCard(card, document.getElementById("card"));
+    show("p3");
+  } else {
+    drawCard(card, document.getElementById("result"));
+    show("p4");
+  }
+}
+
+async function openResult(threadId) {
+  const card = await api("GET", "/cards/" + threadId + "/card");
+  drawCard(card, document.getElementById("result"));
+  show("p4");
+}
+
+async function postText(path, inputId) {
+  const data = await api("POST", path, { text: document.getElementById(inputId).value });
+  await openCard(data.thread_id);
+}
+
+async function searchIssues() {
+  const q = document.getElementById("issue-q").value;
+  const issues = await api("GET", "/issues/mine?q=" + encodeURIComponent(q));
+  const box = document.getElementById("issues");
+  clear(box);
+  if (!issues.length) box.appendChild(el("p", "沒有工單"));
+  for (const issue of issues) {
+    box.appendChild(el("div", issue.issue_id + "  " + fieldsText(issue) + "  （建立者 " + issue.reporter + "）",
+      { class: "item" }));
+  }
+}
+
+async function listCards() {
+  const cards = await api("GET", "/cards");
+  const list = document.getElementById("cards");
+  clear(list);
+  if (!cards.length) list.appendChild(el("li", "還沒有確認卡"));
+  for (const c of cards) {
+    const li = el("li", c.thread_id + " · " + (c.kind === "meeting" ? "會議紀錄" : "單一工單") + " · " + c.status);
+    li.addEventListener("click", () => run(() => openCard(c.thread_id)));
+    list.appendChild(li);
+  }
+}
+
+for (const button of document.querySelectorAll("nav button")) {
+  button.addEventListener("click", () => {
+    say("");
+    show(button.dataset.view);
+    if (button.dataset.view === "p7") run(listCards);
+    if (button.dataset.view === "p6") run(searchIssues);
+  });
+}
+document.getElementById("login-btn").addEventListener("click", () => run(devLogin));
+document.getElementById("jwt-btn").addEventListener("click", () => {
+  setToken(document.getElementById("login-jwt").value.trim(), "貼上的 JWT");
+});
+document.getElementById("meeting-btn").addEventListener("click", () => run(() => postText("/meetings", "meeting-text")));
+document.getElementById("request-btn").addEventListener("click", () => run(() => postText("/requests", "request-text")));
+document.getElementById("issue-btn").addEventListener("click", () => run(searchIssues));
+document.getElementById("cards-btn").addEventListener("click", () => run(listCards));
+show("p1");
+</script>
+</body>
+</html>
