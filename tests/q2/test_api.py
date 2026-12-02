@@ -1,14 +1,116 @@
+import dataclasses
+import logging
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
 import jwt
 import pytest
+from fastapi.testclient import TestClient
 
-from q2.api import app_from_env
+from q2 import audit
+from q2.api import app_from_env, create_app
+from q2.domain import ModelOutputError
 from q2.mock_model import MockModel
 
 from q2_paths import FIXTURES, meeting
 
 
+class BrokenModel:
+    """Answers every call with output the graph cannot use."""
+
+    alias = "broken"
+
+    def __init__(self):
+        self.calls = 0
+        self.tokens = 0
+
+    def extract(self, text):
+        self.calls += 1
+        raise ModelOutputError("no items list")
+
+    def parse_request(self, text):
+        self.calls += 1
+        raise ModelOutputError("no items list")
+
+
+class SlowModel(MockModel):
+    """MockModel whose extract takes long enough for two requests to overlap inside it."""
+
+    def extract(self, text):
+        time.sleep(0.2)
+        return super().extract(text)
+
+
 def paste(client, tokens, sub, name):
     return client.post("/meetings", json={"text": meeting(name)}, headers=tokens.headers(sub))
+
+
+def paste_after(barrier, client, tokens, sub, name):
+    barrier.wait()
+    return paste(client, tokens, sub, name)
+
+
+@pytest.fixture
+def broken_client(settings):
+    with TestClient(create_app(dataclasses.replace(settings, model=BrokenModel()))) as c:
+        yield c
+
+
+@pytest.fixture
+def slow_app(settings):
+    return create_app(dataclasses.replace(settings, model=SlowModel.from_fixtures(FIXTURES)))
+
+
+@pytest.mark.parametrize("path,text", [("/meetings", "任何會議紀錄"), ("/requests", "把 ISSUE-2 撤回")])
+def test_unusable_model_output_is_502_and_opens_no_card(broken_client, tokens, path, text):
+    r = broken_client.post(path, json={"text": text}, headers=tokens.headers("u1001"))
+
+    assert r.status_code == 502
+    assert r.json() == {"detail": "模型輸出無法使用：ModelOutputError"}
+    assert broken_client.get("/cards", headers=tokens.headers("u1001")).json() == []
+
+
+def test_meeting_without_mock_fixture_is_502_naming_the_error(client, tokens):
+    r = client.post("/meetings", json={"text": "一段沒有 fixture 的會議紀錄"}, headers=tokens.headers("u1001"))
+
+    assert r.status_code == 502
+    assert r.json() == {"detail": "模型輸出無法使用：UnknownMeetingError"}
+    assert client.get("/cards", headers=tokens.headers("u1001")).json() == []
+
+
+def request_after(barrier, client, tokens, sub, text):
+    barrier.wait()
+    return client.post("/requests", json={"text": text}, headers=tokens.headers(sub))
+
+
+def test_many_concurrent_requests_all_succeed(client, tokens):
+    subs = ["u1001", "u1002", "u1003", "u1004", "u1005"]
+    barrier = threading.Barrier(16)
+    codes = []
+    # Several bursts, because one burst of interleaved sqlite statements does not always collide.
+    with ThreadPoolExecutor(16) as pool:
+        for _ in range(5):
+            futures = [pool.submit(request_after, barrier, client, tokens, subs[n % 5], f"ISSUE-{n + 1} 已完成")
+                       for n in range(16)]
+            codes += [f.result().status_code for f in futures]
+
+    assert codes == [200] * 80
+    assert sum(len(client.get("/cards", headers=tokens.headers(s)).json()) for s in subs) == 80
+
+
+def test_concurrent_identical_pastes_open_one_card_with_one_model_call(slow_app, tokens):
+    barrier = threading.Barrier(2)
+    with TestClient(slow_app) as c, ThreadPoolExecutor(2) as pool:
+        futures = [pool.submit(paste_after, barrier, c, tokens, "u1001", "m1-weekly") for _ in range(2)]
+        responses = [f.result() for f in futures]
+        cards = c.get("/cards", headers=tokens.headers("u1001")).json()
+
+    assert sorted(r.status_code for r in responses) == [200, 201]
+    assert responses[0].json()["thread_id"] == responses[1].json()["thread_id"]
+    assert len(cards) == 1
+    assert slow_app.state.model.calls == 1
 
 
 def submit_all(client, tokens, sub, thread_id, proposal):
@@ -135,6 +237,12 @@ def test_checkpoint_db_unreachable_makes_readyz_503(client, app):
     assert client.get("/readyz").status_code == 503
 
 
+def test_card_index_connection_unreachable_makes_readyz_503(client, app):
+    assert app.state.index.conn is not app.state.conn
+    app.state.index.conn.close()
+    assert client.get("/readyz").status_code == 503
+
+
 @pytest.mark.parametrize("headers", [
     {},
     {"Authorization": "Bearer not-a-jwt"},
@@ -164,7 +272,28 @@ def test_every_card_route_needs_a_token(client, method, path):
 ENV = {"JWT_SECRET": "s" * 32, "GATEWAY_API_KEY": "dummy", "MODEL": "mock", "MOCK_FIXTURES": str(FIXTURES)}
 
 
-def test_app_from_env_builds_a_mock_app(monkeypatch, tmp_path):
+@pytest.fixture
+def bare_audit_logger(monkeypatch):
+    monkeypatch.setattr(audit.logger, "handlers", [])
+    yield audit.logger
+    audit.logger.setLevel(logging.NOTSET)
+
+
+def test_app_from_env_sends_audit_lines_to_stderr_once(monkeypatch, tmp_path, bare_audit_logger):
+    for k, v in ENV.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+
+    app_from_env()
+    app_from_env()
+
+    [handler] = bare_audit_logger.handlers
+    assert isinstance(handler, logging.StreamHandler)
+    assert handler.stream is sys.stderr
+    assert bare_audit_logger.isEnabledFor(logging.INFO)
+
+
+def test_app_from_env_builds_a_mock_app(monkeypatch, tmp_path, bare_audit_logger):
     for k, v in ENV.items():
         monkeypatch.setenv(k, v)
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))

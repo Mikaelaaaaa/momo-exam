@@ -3,17 +3,20 @@ import json
 import logging
 import time
 import uuid
+from contextvars import ContextVar
 
 LOGGER_NAME = "q2.audit"
 FIELD_NAMES = ("title", "assignee", "status")
 
 logger = logging.getLogger(LOGGER_NAME)
+model_usage = ContextVar("q2_model_usage")
 
 
 def note(request, **fields):
     """Attach facts to the current request for its audit line. Handlers note these keys:
     claims (verified JWT claims dict), thread_id, meeting_text (the pasted text; the log keeps only its sha256 and
-    length), proposal (Proposal), submission (Submission), result (SubmitResult)."""
+    length), proposal (Proposal), submission (Submission), result (SubmitResult), error_type (class name of the
+    model output error behind a 502)."""
     request.scope.setdefault("audit", {}).update(fields)
 
 
@@ -28,17 +31,29 @@ def install(app):
     app.middleware("http")(audit_middleware)
 
 
+def add_model_usage(calls, tokens):
+    """Count model calls and tokens toward the audit line of the request being served."""
+    spent = model_usage.get(None)
+    # A model called outside an HTTP request (unit tests, scripts) has no audit line to count toward.
+    if spent is None:
+        return
+    spent["calls"] += calls
+    spent["tokens"] += tokens
+
+
 async def audit_middleware(request, call_next):
     model = request.app.state.model
-    # shortcut: process-wide model counters, exact only while requests do not overlap; count per request when the
-    # model is called concurrently.
-    calls_before, tokens_before = model.calls, model.tokens
+    # The dict is mutated rather than the variable re-set, because the handler runs in a copied context (a separate
+    # task, then a threadpool thread) and only a shared object carries its counts back here.
+    spent = {"calls": 0, "tokens": 0}
+    token = model_usage.set(spent)
     started = time.perf_counter()
     status = 500
     try:
         response = await call_next(request)
         status = response.status_code
     finally:
+        model_usage.reset(token)
         entry = {
             "request_id": uuid.uuid4().hex,
             "method": request.method,
@@ -46,8 +61,8 @@ async def audit_middleware(request, call_next):
             "status": status,
             "duration_ms": round((time.perf_counter() - started) * 1000, 1),
             "model_alias": model.alias,
-            "model_calls": model.calls - calls_before,
-            "model_tokens": model.tokens - tokens_before,
+            "model_calls": spent["calls"],
+            "model_tokens": spent["tokens"],
         }
         entry.update(describe(request.scope.get("audit", {})))
         logger.info(json.dumps(entry, ensure_ascii=False))
@@ -64,6 +79,8 @@ def describe(noted):
         text = noted["meeting_text"]
         entry["meeting_sha256"] = hashlib.sha256(text.encode("utf-8")).hexdigest()
         entry["meeting_chars"] = len(text)
+    if "error_type" in noted:
+        entry["error_type"] = noted["error_type"]
     proposal = noted.get("proposal")
     if proposal is not None:
         entry["proposed"] = [{"index": item.index, "action": item.action, "issue_id": item.issue_id,

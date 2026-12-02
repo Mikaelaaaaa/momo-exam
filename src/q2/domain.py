@@ -8,6 +8,10 @@ Status = Literal["todo", "in_progress", "done", "withdrawn"]
 Action = Literal["create", "update"]
 
 
+class ModelOutputError(Exception):
+    """The model answered with something no item can be read from: not JSON, no items list, or no mock fixture."""
+
+
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

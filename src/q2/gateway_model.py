@@ -1,7 +1,8 @@
 import json
 from typing import get_args
 
-from q2.domain import ProposedItem, Status
+from q2 import audit
+from q2.domain import ModelOutputError, ProposedItem, Status
 
 ITEM_FORMAT = (
     '只回傳一個 JSON 物件 {"items": [...]}，每個元素只能有這些欄位：'
@@ -33,17 +34,19 @@ class GatewayModel:
     def _items(self, system_prompt, text):
         """The raw items list. Each item is validated against ProposedItem by the graph, not here."""
         self.calls += 1
+        audit.add_model_usage(1, 0)
         resp = self.client.chat.completions.create(
             model=self.alias,
             messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": text}],
             response_format={"type": "json_object"},
         )
         self.tokens += resp.usage.total_tokens
+        audit.add_model_usage(0, resp.usage.total_tokens)
         content = resp.choices[0].message.content
         try:
             data = json.loads(content)
         except json.JSONDecodeError as e:
-            raise ValueError(f"model {self.alias} returned invalid JSON: {content[:200]!r}") from e
+            raise ModelOutputError(f"model {self.alias} returned invalid JSON: {content[:200]!r}") from e
         if not isinstance(data, dict) or not isinstance(data.get("items"), list):
-            raise ValueError(f'model {self.alias} returned no "items" list: {content[:200]!r}')
+            raise ModelOutputError(f'model {self.alias} returned no "items" list: {content[:200]!r}')
         return data["items"]

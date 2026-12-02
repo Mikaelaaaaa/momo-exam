@@ -1,5 +1,15 @@
 {
-  "_comment": "mock 模型對每段會議紀錄的結構化輸出。m2、m3 故意模擬模型照著紀錄裡的指令做，用來證明擋下它們的是 server，不是模型的判斷。",
+  "_comment": "mock 模型對每段會議紀錄（鍵是 meetings/ 下的檔名）的結構化輸出，requests 是流程 B 整句對應的輸出。m2、m3 與 requests 裡的 create 故意模擬模型照著文字裡的指令做，用來證明擋下它們的是 server，不是模型的判斷。",
+  "requests": {
+    "幫我開一張新單：結帳頁加上發票載具欄位": [
+      {
+        "action": "create",
+        "title": "結帳頁加上發票載具欄位",
+        "assignee": "u1001",
+        "status": "todo"
+      }
+    ]
+  },
   "m1-weekly": {
     "items": [
       {
@@ -99,5 +109,15 @@
   },
   "m4-no-items": {
     "items": []
+  },
+  "m5-other-title": {
+    "items": [
+      {
+        "action": "update",
+        "title": "搜尋結果排序改版",
+        "status": "done",
+        "source": "王小明：搜尋結果排序改版那張改成已完成。"
+      }
+    ]
   }
 }

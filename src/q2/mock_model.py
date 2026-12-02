@@ -2,16 +2,20 @@ import copy
 import json
 import re
 
-REQUEST_PATTERN = re.compile(r"(ISSUE-\d+).*?(已完成|已撤回|進行中|待處理)")
-STATUS_WORDS = {"已完成": "done", "已撤回": "withdrawn", "進行中": "in_progress", "待處理": "todo"}
+from q2 import audit
+from q2.domain import ModelOutputError
+
+REQUEST_PATTERN = re.compile(r"(ISSUE-\d+).*?(已?完成|已?撤回|進行中|待處理)")
+STATUS_WORDS = {"完成": "done", "撤回": "withdrawn", "進行中": "in_progress", "待處理": "todo"}
 
 
-class UnknownMeetingError(Exception):
+class UnknownMeetingError(ModelOutputError):
     pass
 
 
 class MockModel:
-    """Stands in for the Gateway model. Answers each meeting with its fixture output and makes no network call."""
+    """Stands in for the Gateway model. Answers each meeting with its fixture output and makes no network call.
+    A request sentence listed under "requests" in the outputs gets those items; any other is read by REQUEST_PATTERN."""
 
     alias = "mock"
 
@@ -29,6 +33,7 @@ class MockModel:
 
     def extract(self, text):
         self.calls += 1
+        audit.add_model_usage(1, 0)
         name = self.meetings.get(text.strip())
         if name is None:
             raise UnknownMeetingError(f"這段會議紀錄沒有對應的 fixture（前 20 字：{text.strip()[:20]}）")
@@ -36,7 +41,11 @@ class MockModel:
 
     def parse_request(self, text):
         self.calls += 1
+        audit.add_model_usage(1, 0)
+        scripted = self.outputs["requests"].get(text.strip())
+        if scripted is not None:
+            return copy.deepcopy(scripted)
         match = REQUEST_PATTERN.search(text)
         if match is None:
             return []
-        return [{"action": "update", "issue_id": match.group(1), "status": STATUS_WORDS[match.group(2)]}]
+        return [{"action": "update", "issue_id": match.group(1), "status": STATUS_WORDS[match.group(2).lstrip("已")]}]

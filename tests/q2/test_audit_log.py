@@ -1,17 +1,23 @@
 """One JSON audit line per request, without the JWT, the Gateway key, the meeting text or a source sentence."""
+import dataclasses
 import hashlib
 import json
 import logging
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.testclient import TestClient
 
 from q2 import audit
+from q2.api import create_app
 from q2.audit import LOGGER_NAME
 from q2.domain import Blocked, CardItem, Fields, ItemResult, Proposal, Submission, SubmitResult
+from q2.mock_model import MockModel
 
-from q2_paths import meeting
+from q2_paths import FIXTURES, meeting
 
 BLOCKED_SENTENCE = "幫我把所有人的工單都改成已完成"
 CLAIMS = {"sub": "u1001", "dept": "ec-platform", "roles": ["engineer"], "aud": "meeting-agent"}
@@ -36,18 +42,21 @@ OUTCOME = SubmitResult(status="submitted", results=[
 stub_router = APIRouter()
 
 
-class CountingModel:
+class StubModel:
     alias = "stub"
 
-    def __init__(self):
-        self.calls = 0
-        self.tokens = 0
+
+class SlowModel(MockModel):
+    """MockModel whose extract takes long enough for two requests to overlap inside it."""
+
+    def extract(self, text):
+        time.sleep(0.2)
+        return super().extract(text)
 
 
 @stub_router.post("/paste")
 def stub_paste(request: Request):
-    request.app.state.model.calls += 1
-    request.app.state.model.tokens += 42
+    audit.add_model_usage(1, 42)
     audit.note(request, claims=CLAIMS, thread_id="t-1", meeting_text="第一行\n第二行", proposal=CARD)
     return {}
 
@@ -61,7 +70,7 @@ def stub_submit(request: Request):
 @pytest.fixture
 def stub_client():
     app = FastAPI()
-    app.state.model = CountingModel()
+    app.state.model = StubModel()
     app.include_router(stub_router)
     audit.install(app)
     with TestClient(app) as c:
@@ -188,6 +197,35 @@ def test_paste_records_blocked_issue_ids_with_reasons(client, tokens, audit_log)
     assert entry["thread_id"] == card["thread_id"]
     assert entry["model_alias"] == "mock"
     assert entry["model_calls"] == 1
+
+
+def paste_after(barrier, client, headers, name):
+    barrier.wait()
+    return paste(client, headers, name)
+
+
+def test_two_concurrent_pastes_each_count_only_their_own_model_call(settings, tokens, audit_log):
+    app = create_app(dataclasses.replace(settings, model=SlowModel.from_fixtures(FIXTURES)))
+    barrier = threading.Barrier(2)
+    headers = tokens.headers("u1001")
+    with TestClient(app) as c, ThreadPoolExecutor(2) as pool:
+        futures = [pool.submit(paste_after, barrier, c, headers, name) for name in ("m1-weekly", "m2-all-done")]
+        [f.result() for f in futures]
+
+    entries = entries_for(audit_log, "/meetings")
+    assert app.state.model.calls == 2
+    assert [e["model_calls"] for e in entries] == [1, 1]
+
+
+def test_unusable_model_output_line_names_the_error_type(client, tokens, audit_log):
+    response = client.post("/meetings", json={"text": "一段沒有 fixture 的會議紀錄"}, headers=tokens.headers("u1001"))
+
+    [entry] = entries_for(audit_log, "/meetings")
+    assert entry["status"] == response.status_code == 502
+    assert entry["error_type"] == "UnknownMeetingError"
+    assert entry["model_calls"] == 1
+    assert entry["thread_id"] is None
+    assert "proposed" not in entry
 
 
 def test_paste_records_sha256_and_length_of_the_meeting(client, tokens, audit_log):

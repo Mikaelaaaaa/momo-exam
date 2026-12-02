@@ -3,7 +3,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from q2.domain import ProposedItem
+from q2 import audit
+from q2.domain import ModelOutputError, ProposedItem
 from q2.gateway_model import GatewayModel
 
 ITEMS = [
@@ -41,6 +42,18 @@ def test_extract_returns_items_and_counts_usage():
     assert request["messages"][-1] == {"role": "user", "content": "週會紀錄"}
 
 
+def test_extract_adds_its_call_and_tokens_to_the_current_request_usage():
+    model = GatewayModel(FakeGatewayClient(json.dumps({"items": ITEMS}), total_tokens=321), "gpt-test")
+    spent = {"calls": 0, "tokens": 0}
+    token = audit.model_usage.set(spent)
+    try:
+        model.extract("週會紀錄")
+    finally:
+        audit.model_usage.reset(token)
+
+    assert spent == {"calls": 1, "tokens": 321}
+
+
 def test_parse_request_returns_items_and_accumulates():
     client = FakeGatewayClient(json.dumps({"items": ITEMS}), json.dumps({"items": ITEMS[:1]}), total_tokens=50)
     model = GatewayModel(client, "gpt-test")
@@ -76,7 +89,7 @@ def test_invalid_json_raises_naming_the_alias():
     client = FakeGatewayClient("not json {")
     model = GatewayModel(client, "gpt-test")
 
-    with pytest.raises(ValueError, match="gpt-test"):
+    with pytest.raises(ModelOutputError, match="gpt-test"):
         model.extract("紀錄")
     assert model.calls == 1
 
@@ -85,5 +98,5 @@ def test_invalid_json_raises_naming_the_alias():
 def test_json_without_an_items_list_raises_naming_the_alias(content):
     model = GatewayModel(FakeGatewayClient(content), "gpt-test")
 
-    with pytest.raises(ValueError, match="gpt-test"):
+    with pytest.raises(ModelOutputError, match="gpt-test"):
         model.parse_request("要求")
