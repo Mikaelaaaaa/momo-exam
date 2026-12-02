@@ -70,6 +70,9 @@ spec:
               value: gateway
             - name: DATA_DIR
               value: /data
+            # COOKIE_SECURE is left unset so the session cookie keeps its Secure flag.
+            # PASSWORDS_FILE is left unset so the app reads the seed src/q2/seed/passwords.json baked into the image.
+            # That file must exist before the image is built: generate it once with scripts/q2_seed_passwords.py.
           volumeMounts:
             - name: data
               mountPath: /data

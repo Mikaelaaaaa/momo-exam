@@ -1,6 +1,9 @@
+from urllib.parse import urlsplit
+
 import jwt
 
 AUDIENCE = "meeting-agent"
+SESSION_COOKIE = "q2_session"
 
 
 class AuthError(Exception):
@@ -17,7 +20,13 @@ def verify_token(token, secret):
 
 
 def issue_token(user, secret, now, ttl_seconds=3600):
-    """Sign a JWT for `user` ({sub, dept, roles}) with sub, dept, roles, aud, iat, exp. Used by tests and DEV_LOGIN."""
+    """Sign a JWT for `user` ({sub, dept, roles}) with sub, dept, roles, aud, iat, exp. Used by tests and /login."""
     claims = {"sub": user["sub"], "dept": user["dept"], "roles": user["roles"], "aud": AUDIENCE,
               "iat": now, "exp": now + ttl_seconds}
     return jwt.encode(claims, secret, algorithm="HS256")
+
+
+def same_origin(origin, host):
+    """True when the Origin header's host (with port) equals the Host header. A missing header or Origin "null" is not
+    the same origin."""
+    return origin is not None and host is not None and urlsplit(origin).netloc == host

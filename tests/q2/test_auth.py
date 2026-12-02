@@ -3,7 +3,7 @@ import time
 import jwt
 import pytest
 
-from q2.auth import AUDIENCE, AuthError, issue_token, verify_token
+from q2.auth import AUDIENCE, AuthError, issue_token, same_origin, verify_token
 
 SECRET = "test-secret-that-is-long-enough-for-hs256"
 USER = {"sub": "u1001", "name": "王小明", "dept": "ec-platform", "roles": ["engineer"]}
@@ -74,3 +74,22 @@ def test_missing_required_claim_rejected(missing):
 def test_garbage_rejected():
     with pytest.raises(AuthError):
         verify_token("not-a-jwt", SECRET)
+
+
+@pytest.mark.parametrize("origin,host", [
+    ("http://localhost:8000", "localhost:8000"),
+    ("https://agent.example.com", "agent.example.com"),
+])
+def test_same_origin_when_origin_host_equals_host(origin, host):
+    assert same_origin(origin, host)
+
+
+@pytest.mark.parametrize("origin,host", [
+    (None, "localhost:8000"),
+    ("null", "localhost:8000"),
+    ("http://localhost:8001", "localhost:8000"),
+    ("http://evil.example", "localhost:8000"),
+    ("http://localhost:8000", None),
+])
+def test_not_same_origin(origin, host):
+    assert not same_origin(origin, host)

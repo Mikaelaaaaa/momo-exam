@@ -277,6 +277,37 @@ def test_cancel_own_card(client, app, tokens):
     assert app.state.store.all() == before
 
 
+def test_conversation_lists_only_the_callers_threads_oldest_first_with_text_and_rendered_card(client, tokens):
+    request_text = "ISSUE-2 已撤回"
+    first = paste(client, tokens, "u1001", "m1-weekly").json()["thread_id"]
+    theirs = client.post("/requests", json={"text": request_text}, headers=tokens.headers("u1002")).json()["thread_id"]
+    second = client.post("/requests", json={"text": request_text}, headers=tokens.headers("u1001")).json()["thread_id"]
+
+    mine = client.get("/conversation", headers=tokens.headers("u1001"))
+    other = client.get("/conversation", headers=tokens.headers("u1002")).json()
+
+    assert mine.status_code == 200
+    assert [(m["thread_id"], m["kind"], m["text"]) for m in mine.json()] == [
+        (first, "meeting", meeting("m1-weekly")), (second, "request", request_text)]
+    for m in mine.json():
+        assert m["card"] == client.get(f"/cards/{m['thread_id']}/card", headers=tokens.headers("u1001")).json()
+    assert [m["thread_id"] for m in other] == [theirs]
+
+
+def test_conversation_card_turns_readonly_after_cancel(client, tokens):
+    thread_id = paste(client, tokens, "u1001", "m1-weekly").json()["thread_id"]
+    client.post(f"/cards/{thread_id}/cancel", headers=tokens.headers("u1001"))
+
+    [entry] = client.get("/conversation", headers=tokens.headers("u1001")).json()
+
+    assert entry["card"] == client.get(f"/cards/{thread_id}/card", headers=tokens.headers("u1001")).json()
+    assert entry["card"]["status"] == "cancelled"
+
+
+def test_conversation_is_empty_for_a_new_user(client, tokens):
+    assert client.get("/conversation", headers=tokens.headers("u1005")).json() == []
+
+
 def test_my_issues_only_lists_the_callers_issues(client, tokens):
     r = client.get("/issues/mine", headers=tokens.headers("u1001"))
     assert r.status_code == 200
@@ -327,6 +358,7 @@ def test_token_signed_with_another_secret_is_401_without_model_call(client, mode
 
 @pytest.mark.parametrize("method,path", [
     ("get", "/cards"), ("get", "/cards/x"), ("post", "/cards/x/cancel"), ("get", "/issues/mine"),
+    ("get", "/me"), ("get", "/conversation"),
 ])
 def test_every_card_route_needs_a_token(client, method, path):
     assert getattr(client, method)(path).status_code == 401
@@ -342,10 +374,18 @@ def bare_audit_logger(monkeypatch):
     audit.logger.setLevel(logging.NOTSET)
 
 
-def test_app_from_env_sends_audit_lines_to_stderr_once(monkeypatch, tmp_path, bare_audit_logger):
+@pytest.fixture
+def passwords_file(tmp_path, passwords):
+    path = tmp_path / "passwords.json"
+    path.write_text(json.dumps(passwords), encoding="utf-8")
+    return path
+
+
+def test_app_from_env_sends_audit_lines_to_stderr_once(monkeypatch, tmp_path, bare_audit_logger, passwords_file):
     for k, v in ENV.items():
         monkeypatch.setenv(k, v)
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("PASSWORDS_FILE", str(passwords_file))
 
     app_from_env()
     app_from_env()
@@ -356,23 +396,40 @@ def test_app_from_env_sends_audit_lines_to_stderr_once(monkeypatch, tmp_path, ba
     assert bare_audit_logger.isEnabledFor(logging.INFO)
 
 
-def test_app_from_env_builds_a_mock_app(monkeypatch, tmp_path, bare_audit_logger):
+def test_app_from_env_builds_a_mock_app(monkeypatch, tmp_path, bare_audit_logger, passwords_file, passwords):
     for k, v in ENV.items():
         monkeypatch.setenv(k, v)
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
-    monkeypatch.delenv("DEV_LOGIN", raising=False)
+    monkeypatch.setenv("PASSWORDS_FILE", str(passwords_file))
+    monkeypatch.delenv("COOKIE_SECURE", raising=False)
 
     app = app_from_env()
 
     assert isinstance(app.state.model, MockModel)
-    assert app.state.settings.dev_login is False
+    assert app.state.settings.passwords == passwords
+    assert app.state.settings.cookie_secure is True
+    assert not hasattr(app.state.settings, "dev_login")
     assert "u1001" in app.state.settings.users
 
 
-def test_app_from_env_gateway_client_times_out_after_30_seconds(monkeypatch, tmp_path, bare_audit_logger):
+@pytest.mark.parametrize("value,secure", [("0", False), ("1", True), ("false", True), ("", True)])
+def test_app_from_env_turns_secure_cookies_off_only_for_cookie_secure_0(monkeypatch, tmp_path, bare_audit_logger,
+                                                                        passwords_file, value, secure):
     for k, v in ENV.items():
         monkeypatch.setenv(k, v)
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("PASSWORDS_FILE", str(passwords_file))
+    monkeypatch.setenv("COOKIE_SECURE", value)
+
+    assert app_from_env().state.settings.cookie_secure is secure
+
+
+def test_app_from_env_gateway_client_times_out_after_30_seconds(monkeypatch, tmp_path, bare_audit_logger,
+                                                                passwords_file):
+    for k, v in ENV.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("PASSWORDS_FILE", str(passwords_file))
     monkeypatch.setenv("MODEL", "gateway")
     monkeypatch.setenv("GATEWAY_BASE_URL", "http://gateway.test/v1")
     monkeypatch.setenv("MODEL_NAME", "gpt-test")
@@ -383,10 +440,11 @@ def test_app_from_env_gateway_client_times_out_after_30_seconds(monkeypatch, tmp
 
 
 @pytest.mark.parametrize("missing",["JWT_SECRET", "GATEWAY_API_KEY", "DATA_DIR", "MODEL", "MOCK_FIXTURES"])
-def test_app_from_env_names_a_missing_variable(monkeypatch, tmp_path, missing):
+def test_app_from_env_names_a_missing_variable(monkeypatch, tmp_path, passwords_file, missing):
     for k, v in ENV.items():
         monkeypatch.setenv(k, v)
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("PASSWORDS_FILE", str(passwords_file))
     monkeypatch.delenv(missing)
 
     with pytest.raises(KeyError, match=missing):

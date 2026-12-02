@@ -113,7 +113,18 @@ def test_production_env():
 
 
 def test_no_dev_login_anywhere():
-    assert "DEV_LOGIN" not in (DEPLOY / "k8s.yaml").read_text(encoding="utf-8")
+    for name in ["k8s.yaml", "Dockerfile"]:
+        assert "DEV_LOGIN" not in (DEPLOY / name).read_text(encoding="utf-8"), name
+
+
+def test_session_cookie_stays_secure():
+    assert "COOKIE_SECURE" not in env()
+
+
+def test_passwords_come_from_the_seed_in_the_image():
+    assert "PASSWORDS_FILE" not in env()
+    for name in ["k8s.yaml", "Dockerfile"]:
+        assert "scripts/q2_seed_passwords.py" in (DEPLOY / name).read_text(encoding="utf-8"), name
 
 
 def test_data_dir_is_a_mounted_volume():

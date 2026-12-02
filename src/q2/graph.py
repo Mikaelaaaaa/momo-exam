@@ -220,11 +220,11 @@ class TaskManager:
         return Proposal.model_validate(out["proposal"])
 
     def card(self, thread_id):
-        """{sub, kind, status, proposal, result} of the thread, or None when it does not exist."""
+        """{sub, kind, text, status, proposal, result} of the thread, or None when it does not exist."""
         values = self.graph.get_state({"configurable": {"thread_id": thread_id}}).values
         if not values:
             return None
-        return {k: values.get(k) for k in ("sub", "kind", "status", "proposal", "result")}
+        return {k: values.get(k) for k in ("sub", "kind", "text", "status", "proposal", "result")}
 
     def submit(self, thread_id, submission):
         return self.resume(thread_id, {"action": "submit", "submission": submission.model_dump()})

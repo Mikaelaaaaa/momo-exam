@@ -8,6 +8,7 @@ from q2.api import Settings, create_app
 from q2.auth import issue_token
 from q2.domain import load_users
 from q2.mock_model import MockModel
+from q2.passwords import hash_password
 
 from q2_paths import FIXTURES, SEED
 
@@ -41,10 +42,16 @@ def jwt_secret():
     return secrets.token_urlsafe(32)
 
 
+@pytest.fixture(scope="session")
+def passwords():
+    """sub to scrypt hash of f"pw-{sub}" for every seed user. Session-scoped because scrypt is slow on purpose."""
+    return {sub: hash_password(f"pw-{sub}") for sub in load_users(SEED / "users.json")}
+
+
 @pytest.fixture
-def settings(tmp_path, model, users, jwt_secret):
+def settings(tmp_path, model, users, jwt_secret, passwords):
     return Settings(jwt_secret=jwt_secret, gateway_key=GATEWAY_KEY, data_dir=tmp_path / "data",
-                    dev_login=False, model=model, users=users)
+                    passwords=passwords, cookie_secure=False, model=model, users=users)
 
 
 @pytest.fixture

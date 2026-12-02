@@ -1,5 +1,7 @@
-"""HTTP API of the meeting agent. Every route but /healthz, /readyz and the web router needs `Authorization: Bearer <JWT>`;
-an invalid token is 401 before the model is called. A thread_id that does not exist or belongs to someone else is 404."""
+"""HTTP API of the meeting agent. Every route but /healthz, /readyz and the web router needs `Authorization: Bearer <JWT>`
+or the q2_session cookie set by /login; an invalid token is 401 before the model is called. A cookie-authenticated
+request other than GET, HEAD and OPTIONS needs an Origin matching Host, else 403. A thread_id that does not exist or
+belongs to someone else is 404."""
 import hashlib
 import logging
 import os
@@ -17,16 +19,18 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from pydantic import BaseModel
 
 from q2 import audit, web
-from q2.auth import AuthError, verify_token
+from q2.auth import SESSION_COOKIE, AuthError, same_origin, verify_token
 from q2.cards import render
 from q2.domain import ModelOutputError, Proposal, Submission, load_users
 from q2.gateway_model import GatewayModel
 from q2.graph import TaskManager
 from q2.mock_model import MockModel
+from q2.passwords import LoginThrottle, load_passwords
 from q2.store import IssueStore
 from q2.tools import IssueTools
 
 SEED = Path(__file__).resolve().parent / "seed"
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 # shortcut: one lock per (sub, content sha256) kept for the process lifetime, fine for a single pod's paste volume;
 # evict released locks if pastes ever number in the millions.
@@ -39,7 +43,8 @@ class Settings:
     jwt_secret: str
     gateway_key: str
     data_dir: Path
-    dev_login: bool
+    passwords: dict
+    cookie_secure: bool
     model: object
     users: dict
 
@@ -102,6 +107,7 @@ def create_app(settings):
     app.state.conn = conn
     app.state.index = CardIndex(sqlite3.connect(settings.data_dir / "checkpoints.db", check_same_thread=False))
     app.state.tm = TaskManager(settings.model, store, settings.users, SqliteSaver(conn))
+    app.state.throttle = LoginThrottle()
     app.include_router(router)
     app.include_router(web.router)
     audit.install(app)
@@ -110,8 +116,9 @@ def create_app(settings):
 
 def app_from_env():
     """For `uvicorn --factory q2.api:app_from_env`. Reads JWT_SECRET, GATEWAY_API_KEY, GATEWAY_BASE_URL, MODEL_NAME,
-    DATA_DIR, DEV_LOGIN ("1" enables it) and MODEL ("gateway", or "mock" with MOCK_FIXTURES pointing at the fixtures).
-    Audit lines go to stderr unless the q2.audit logger already has a handler."""
+    DATA_DIR, PASSWORDS_FILE (default: the seed passwords.json), COOKIE_SECURE ("0" turns the cookie's Secure flag
+    off; anything else or unset keeps it on) and MODEL ("gateway", or "mock" with MOCK_FIXTURES pointing at the
+    fixtures). Audit lines go to stderr unless the q2.audit logger already has a handler."""
     kind = os.environ["MODEL"]
     users = load_users(SEED / "users.json")
     if kind == "mock":
@@ -123,8 +130,9 @@ def app_from_env():
     else:
         raise ValueError(f"MODEL must be 'gateway' or 'mock', got {kind!r}")
     settings = Settings(jwt_secret=os.environ["JWT_SECRET"], gateway_key=os.environ["GATEWAY_API_KEY"],
-                        data_dir=Path(os.environ["DATA_DIR"]), dev_login=os.environ.get("DEV_LOGIN") == "1",
-                        model=model, users=users)
+                        data_dir=Path(os.environ["DATA_DIR"]),
+                        passwords=load_passwords(Path(os.environ.get("PASSWORDS_FILE", SEED / "passwords.json"))),
+                        cookie_secure=os.environ.get("COOKIE_SECURE") != "0", model=model, users=users)
     if not audit.logger.handlers:
         audit.logger.addHandler(logging.StreamHandler(sys.stderr))
         audit.logger.setLevel(logging.INFO)
@@ -132,11 +140,17 @@ def app_from_env():
 
 
 def current_claims(request: Request):
-    """Verify the bearer token against settings.jwt_secret; HTTPException 401 when missing or invalid.
-    Notes claims for the audit line."""
+    """Verify the bearer token, or without one the q2_session cookie, against settings.jwt_secret; HTTPException 401
+    when both are missing or the token is invalid. A cookie on a method other than GET, HEAD and OPTIONS also needs
+    an Origin whose host equals Host, else 403. Notes claims for the audit line."""
     scheme, _, token = request.headers.get("Authorization", "").partition(" ")
     if scheme.lower() != "bearer" or not token:
-        raise HTTPException(401, "missing bearer token")
+        if SESSION_COOKIE not in request.cookies:
+            raise HTTPException(401, "missing bearer token or session cookie")
+        token = request.cookies[SESSION_COOKIE]
+        if request.method not in SAFE_METHODS and not same_origin(request.headers.get("origin"),
+                                                                  request.headers.get("host")):
+            raise HTTPException(403, "來源不符")
     try:
         claims = verify_token(token, request.app.state.settings.jwt_secret)
     except AuthError as e:
@@ -233,8 +247,8 @@ def get_card(thread_id: str, request: Request, claims: dict = Depends(current_cl
 
 @router.get("/cards/{thread_id}/card")
 def get_card_view(thread_id: str, request: Request, claims: dict = Depends(current_claims)):
-    """The rendered card for the front end: cards.render(thread_id, TaskManager.card(thread_id))."""
-    return render(thread_id, owned_card(request, thread_id, claims))
+    """The rendered card for the front end: cards.render(thread_id, TaskManager.card(thread_id), users)."""
+    return render(thread_id, owned_card(request, thread_id, claims), request.app.state.settings.users)
 
 
 @router.post("/cards/{thread_id}/submit")
@@ -253,6 +267,24 @@ def cancel_card(thread_id: str, request: Request, claims: dict = Depends(current
     result = request.app.state.tm.cancel(thread_id)
     audit.note(request, result=result)
     return result.model_dump()
+
+
+@router.get("/me")
+def me(request: Request, claims: dict = Depends(current_claims)):
+    """{"name"} of the caller."""
+    return {"name": request.app.state.settings.users[claims["sub"]]["name"]}
+
+
+@router.get("/conversation")
+def conversation(request: Request, claims: dict = Depends(current_claims)):
+    """The caller's threads, oldest first: [{thread_id, kind, text, card}], text being what the user sent and card
+    cards.render of the thread's current state."""
+    tm, users = request.app.state.tm, request.app.state.settings.users
+    entries = []
+    for c in reversed(request.app.state.index.mine(claims["sub"])):
+        card = tm.card(c["thread_id"])
+        entries.append({**c, "text": card["text"], "card": render(c["thread_id"], card, users)})
+    return entries
 
 
 @router.get("/issues/mine")

@@ -1,5 +1,7 @@
 # Build from the repo root: docker build -f deploy/q2/Dockerfile -t meeting-agent:0.1.0 .
 # Secrets (JWT_SECRET, GATEWAY_API_KEY) are injected at run time from the K8s Secret, never baked in.
+# The login hashes src/q2/seed/passwords.json are copied with src/q2 and must exist before building: generate them
+# once with scripts/q2_seed_passwords.py, which prints each plaintext password to the operator only.
 
 FROM python:3.11-slim AS build
 COPY --from=ghcr.io/astral-sh/uv:0.10.12 /uv /usr/local/bin/uv
