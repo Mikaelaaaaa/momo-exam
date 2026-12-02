@@ -310,7 +310,7 @@ def test_c2_asking_to_open_an_issue_gives_a_blank_create_card_submittable_once_t
     expect(card.get_by_test_id("card-line")).to_have_count(1)
     only = line(card, 0)
     expect(only.get_by_test_id("line-title")).to_have_value("")
-    expect(only.get_by_test_id("line-assignee")).to_have_value("u1003")
+    expect(only.get_by_test_id("line-assignee")).to_have_value("")
     expect(only.get_by_test_id("line-status")).to_have_value("todo")
     expect(card.get_by_test_id("blocked-group")).to_have_count(0)
     button = card.get_by_test_id("card-submit")
@@ -318,6 +318,8 @@ def test_c2_asking_to_open_an_issue_gives_a_blank_create_card_submittable_once_t
     only.get_by_test_id("line-title").fill("   ")
     expect(button).to_be_disabled()
     only.get_by_test_id("line-title").fill("會員中心改版")
+    expect(button).to_be_disabled()
+    only.get_by_test_id("line-assignee").select_option("u1003")
     expect(button).to_be_enabled()
 
     submit(page, card)

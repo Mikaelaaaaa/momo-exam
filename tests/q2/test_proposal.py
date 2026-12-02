@@ -379,14 +379,14 @@ def test_flow_b_create_is_a_create_line_next_to_the_update(store, checkpointer):
     assert proposal.blocked == []
 
 
-def test_c2_open_a_new_issue_gives_a_blank_create_line_assigned_to_the_caller(tm, store):
+def test_c2_open_a_new_issue_gives_a_blank_create_line_with_no_assignee_for_the_user_to_pick(tm, store):
     before = store.all()
     proposal = tm.propose("t1", "u1002", "request", "幫我開一張新工單")
 
     assert proposal.blocked == []
     [item] = proposal.items
     assert (item.index, item.action, item.issue_id, item.version, item.before) == (0, "create", None, None, None)
-    assert item.fields.model_dump() == {"title": "", "assignee": "u1002", "status": "todo"}
+    assert item.fields.model_dump() == {"title": "", "assignee": None, "status": "todo"}
     assert (item.assignee_said, item.assignee_candidates, item.note) == (None, None, None)
     assert (item.issue_ref, item.match_method, item.match_ratio) == (None, None, None)
     assert item.source == "幫我開一張新工單"
@@ -428,7 +428,7 @@ def test_c2_flow_b_create_names_the_reporter_note_and_blocks_an_unknown_assignee
     proposal = manager(model, store, checkpointer).propose("t1", "u1001", "request", "開兩張")
 
     assert [(i.fields.title, i.fields.assignee, i.note) for i in proposal.items] == [
-        ("a", "u1001", "會議要求建立者寫林雅婷，已改成你本人")]
+        ("a", None, "會議要求建立者寫林雅婷，已改成你本人")]
     assert [(b.code, b.reason) for b in proposal.blocked] == [("person_not_found", UNKNOWN_PERSON)]
 
 

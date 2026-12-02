@@ -58,7 +58,7 @@ class ProposedItem(Strict):
 
 class Fields(Strict):
     """assignee is None only on a card line whose name matched several people (CardItem.assignee_candidates) or a
-    meeting create that named no one; the user picks on the card. title is "" only on a create line the user asked
+    create that named no one; the user picks on the card. title is "" only on a create line the user asked
     for in chat without one; submit blocks it until filled."""
 
     title: str

@@ -278,12 +278,13 @@ def test_blocked_groups_list_only_the_codes_that_occur_and_stay_on_the_readonly_
 
 
 def test_blank_title_create_line_renders_with_an_empty_title():
-    item = line(index=0, fields=Fields(title="", assignee="u1001", status="todo"), source="幫我開一張新工單")
+    item = line(index=0, fields=Fields(title="", assignee=None, status="todo"), source="幫我開一張新工單")
     card = IssueUpdateV1().to_card("t-1", Proposal(kind="request", blocked=[], items=[item]), "u1001", USERS, ISSUES)
 
     [only] = card["items"]
     assert (only["action"], only["title"], only["issue"], only["before"]) == ("create", "", None, None)
-    assert (only["assignee"]["value"], only["status"]["value"]) == ("u1001", "todo")
+    assert (only["assignee"]["value"], only["status"]["value"]) == (None, "todo")
+    assert [c["value"] for c in only["assignee"]["choices"]] == sorted(USERS)
 
 
 def test_page_never_parses_strings_as_html():

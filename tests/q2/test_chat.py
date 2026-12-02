@@ -72,7 +72,7 @@ def test_p5_withdraw_sentence_is_a_201_request_card(client, tokens):
 
 
 @pytest.mark.parametrize(("sentence", "title", "assignee"), [
-    ("幫我開一張新工單", "", {"value": "u1001", "label": "王小明", "said": None}),
+    ("幫我開一張新工單", "", {"value": None, "label": None, "said": None}),
     ("幫我開一張單給美玲，標題是首頁 banner 換新", "首頁 banner 換新", {"value": "u1002", "label": "李美玲", "said": "美玲"}),
 ])
 def test_c2_asking_to_open_an_issue_is_a_201_request_with_one_create_line(client, tokens, sentence, title, assignee):
@@ -92,6 +92,19 @@ def test_c2_asking_to_open_an_issue_is_a_201_request_with_one_create_line(client
     assert line["status"]["value"] == "todo"
     assert line["source"] == sentence
     assert [a["id"] for a in card["actions"]] == ["submit", "cancel"]
+
+
+def test_gateway_create_without_an_assignee_leaves_it_empty_not_the_caller(settings, tokens):
+    model = GatewayModel(FakeGatewayClient('{"kind": "request"}',
+                                           '{"items": [{"action": "create", "source": "幫我開一張新工單"}]}'),
+                         "gpt-test", settings.users)
+    with TestClient(create_app(dataclasses.replace(settings, model=model))) as c:
+        r = chat(c, tokens.headers("u1001"), "幫我開一張新工單")
+
+    assert r.status_code == 201, r.text
+    [line] = r.json()["card"]["items"]
+    assert (line["action"], line["title"], line["status"]["value"]) == ("create", "", "todo")
+    assert (line["assignee"]["value"], line["assignee"]["label"]) == (None, None)
 
 
 def test_same_request_sentence_twice_opens_two_open_request_threads_each_with_its_own_model_calls(

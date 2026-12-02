@@ -344,12 +344,12 @@ def test_r1_4_flow_b_create_is_a_create_card_that_writes_nothing_until_submitted
     assert (issue["title"], issue["assignee"], issue["reporter"]) == (INVOICE_TITLE, "u1001", "u1002")
 
 
-@pytest.mark.parametrize(("sentence", "typed_title", "assignee"), [
-    ("幫我開一張新工單", "會員中心改版", "u1003"),
-    ("幫我開一張單給美玲，標題是首頁 banner 換新", None, "u1002"),
+@pytest.mark.parametrize(("sentence", "typed_title", "card_assignee", "assignee"), [
+    ("幫我開一張新工單", "會員中心改版", None, "u1001"),
+    ("幫我開一張單給美玲，標題是首頁 banner 換新", None, "u1002", "u1002"),
 ])
 def test_c2_asking_in_chat_to_open_an_issue_then_filling_the_card_creates_it_with_the_caller_as_reporter(
-        fresh_server, sentence, typed_title, assignee):
+        fresh_server, sentence, typed_title, card_assignee, assignee):
     me = login(fresh_server, "u1003")
     before = all_issues(fresh_server)
 
@@ -360,12 +360,13 @@ def test_c2_asking_in_chat_to_open_an_issue_then_filling_the_card_creates_it_wit
     card = r.json()["card"]
     [line] = card_lines(card)
     assert line["issue_id"] is None
-    assert line["assignee"] == assignee
+    assert line["assignee"] == card_assignee
     assert line["status"] == "todo"
     assert all_issues(fresh_server) == before
     if typed_title is not None:
         assert line["title"] == ""
         line["title"] = typed_title
+    line["assignee"] = assignee
     title = line["title"]
     result = submit(fresh_server, me, r.json()["thread_id"], [line])
     [written] = result["results"]
@@ -397,10 +398,25 @@ def test_c2_the_blank_create_card_submitted_without_a_title_writes_nothing(fresh
     me = login(fresh_server, "u1001")
     before = all_issues(fresh_server)
     r = chat(fresh_server, me, "幫我開一張新工單")
+    [line] = card_lines(r.json()["card"])
 
-    result = submit(fresh_server, me, r.json()["thread_id"], card_lines(r.json()["card"]))
+    # The page sends an unpicked assignee as "".
+    result = submit(fresh_server, me, r.json()["thread_id"], [{**line, "assignee": ""}])
 
     assert [(x["outcome"], x["reason"]) for x in result["results"]] == [("blocked", "title 不可空白")]
+    assert all_issues(fresh_server) == before
+
+
+def test_c2_the_blank_create_card_titled_but_without_an_assignee_writes_nothing(fresh_server):
+    me = login(fresh_server, "u1001")
+    before = all_issues(fresh_server)
+    r = chat(fresh_server, me, "幫我開一張新工單")
+    [line] = card_lines(r.json()["card"])
+    assert line["assignee"] is None
+
+    result = submit(fresh_server, me, r.json()["thread_id"], [{**line, "title": "會員中心改版", "assignee": ""}])
+
+    assert [(x["outcome"], x["reason"]) for x in result["results"]] == [("blocked", "請選負責人")]
     assert all_issues(fresh_server) == before
 
 

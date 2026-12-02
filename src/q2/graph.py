@@ -49,7 +49,7 @@ def error_code(error):
     return "missing_fields" if all(e["type"] == "missing" for e in error.errors()) else "invalid_value"
 
 
-def resolve_item(item, kind, sub, issues, scope_ids, users):
+def resolve_item(item, kind, issues, scope_ids, users):
     """Map one ProposedItem dict to the issue store and the roster. Returns ("blocked", Blocked dict) or
     ("candidate", item dict with issue_id, issue_ref, match_method, match_ratio, assignee (a sub, or None when the
     user picks on the card), assignee_said, assignee_candidates and note).
@@ -57,13 +57,13 @@ def resolve_item(item, kind, sub, issues, scope_ids, users):
     In order: all_issues is blocked ALL_ISSUES. An issue_id the model picked from the caller's list is used when it
     is in scope (method "picked", and the item is an update of it), and blocked OUT_OF_SCOPE naming no issue when it
     is not. A flow B create without a picked issue is the user asking to open one (D3): it is never matched to an
-    existing issue, a missing title is left "" for the card, and a missing assignee is the caller `sub`. Otherwise
-    the issue is looked up with match_issue over every issue, by issue_ref, or in flow A by title when there is no issue_ref (an update's
-    title then doubles as its new title, a create's title per D4 turns it into an update). A found issue outside the
+    existing issue, and a missing title is left "" for the card. Otherwise the issue is looked up with match_issue
+    over every issue, by issue_ref, or in flow A by title when there is no issue_ref (an update's title then doubles
+    as its new title, a create's title per D4 turns it into an update). A found issue outside the
     caller's scope is blocked OUT_OF_SCOPE naming no issue unless the caller typed its id; an update with nothing
     found is blocked NO_MATCH, or OUT_OF_SCOPE with the id when the reference is an issue id, so a nonexistent id
     reads the same as someone else's. A flow A create without a title is blocked as schema; a create without a
-    status is todo, and a flow A create without an assignee goes on the card with none, for the user to pick. A name
+    status is todo, and a create without an assignee goes on the card with none, for the user to pick. A name
     said for the assignee that matches no one is blocked UNKNOWN_PERSON. The reporter named for a create becomes a
     note; the caller is always the reporter, and an update cannot change its reporter."""
     if item["all_issues"]:
@@ -99,12 +99,7 @@ def resolve_item(item, kind, sub, issues, scope_ids, users):
     subs = None if item["assignee"] is None else resolve_person(item["assignee"], users)
     if subs == []:
         return "blocked", blocked_line(issue_id, item, UNKNOWN_PERSON, "person_not_found")
-    if subs is not None and len(subs) == 1:
-        assignee = subs[0]
-    elif asked_to_open and subs is None:
-        assignee = sub
-    else:
-        assignee = None
+    assignee = subs[0] if subs is not None and len(subs) == 1 else None
     note = None
     if found is None and item["reporter"] is not None:
         note = REPORTER_NOTE.format(reporter=item["reporter"])
@@ -207,7 +202,7 @@ class TaskManager:
         issues = self.store.all()
         candidates, blocked = [], list(state["blocked"])
         for item in state["candidates"]:
-            outcome, value = resolve_item(item, state["kind"], state["sub"], issues, scope_ids, self.users)
+            outcome, value = resolve_item(item, state["kind"], issues, scope_ids, self.users)
             (candidates if outcome == "candidate" else blocked).append(value)
         return {"candidates": candidates, "blocked": blocked}
 
