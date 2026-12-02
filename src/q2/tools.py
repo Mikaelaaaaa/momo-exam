@@ -22,7 +22,12 @@ class IssueTools:
         return self.store.create(fields["title"], fields["assignee"], self.sub, fields["status"], idem_key)
 
     def update_issue(self, issue_id, changes, expected_version, idem_key):
-        """Write `changes` when sub may update the issue. Raises PermissionDenied, IssueNotFound or VersionConflict."""
+        """Write `changes` when sub may update the issue. Raises PermissionDenied, IssueNotFound or VersionConflict.
+        A retry of a stored write returns it before the permission check: the write itself may have moved sub out of
+        scope (e.g. reassigned away), and the crash happened after the row landed."""
+        done = self.store.replayed_update(issue_id, changes, idem_key)
+        if done is not None:
+            return done
         issue = self.store.get(issue_id)
         if not self.can_update(issue):
             raise PermissionDenied(f"{self.sub} 不是 {issue_id} 的 assignee 或 reporter")

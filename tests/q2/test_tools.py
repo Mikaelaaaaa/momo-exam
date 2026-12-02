@@ -37,6 +37,22 @@ def test_update_blocked_outside_scope(store, sub, issue_id):
     assert store.get(issue_id) == before
 
 
+def test_update_retry_after_reassign_returns_stored_write(store):
+    tools = IssueTools(store, "u1002")
+    first = tools.update_issue("ISSUE-3", {"assignee": "u1003"}, 1, "k-reassign")
+    assert tools.can_update(store.get("ISSUE-3")) is False
+    assert tools.update_issue("ISSUE-3", {"assignee": "u1003"}, 1, "k-reassign") == first
+    assert store.get("ISSUE-3")["version"] == 2
+
+
+def test_update_fresh_key_after_reassign_blocked(store):
+    tools = IssueTools(store, "u1002")
+    tools.update_issue("ISSUE-3", {"assignee": "u1003"}, 1, "k-reassign")
+    with pytest.raises(PermissionDenied):
+        tools.update_issue("ISSUE-3", {"status": "done"}, 2, "k-later")
+    assert store.get("ISSUE-3")["status"] == "todo"
+
+
 def test_can_update_ignores_roles(store):
     manager = IssueTools(store, "u1004")
     assert manager.can_update(store.get("ISSUE-1")) is True
