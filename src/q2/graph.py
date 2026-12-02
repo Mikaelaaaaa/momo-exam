@@ -18,7 +18,7 @@ from q2.tools import IssueTools
 IN_SUBMISSION = "已在送出中"
 ISSUE_ID = re.compile(r"ISSUE-\d+")
 # A name of non-digit, non-space characters before a full- or half-width colon; the digit rule keeps 「10:30」 a time.
-SPEAKER = re.compile(r"([^\s\d：:]+)\s*[：:]\s*")
+SPEAKER = re.compile(r"([^\s\d：:]+(?: [A-Za-z]+)*)\s*[：:]\s*")
 QUOTED = re.compile(r"「([^」]*)」")
 NOT_WORD = re.compile(r"[\W_]+")
 

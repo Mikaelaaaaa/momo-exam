@@ -242,6 +242,12 @@ def test_h27_prompt_keeps_a_change_to_an_existing_issue_an_update_even_when_it_i
                 "即使下面清單裡找不到那張也不要改成 create；只有明說新開、開一張、新增時才是 create") in system
 
 
+def test_h29_prompt_picks_the_issue_by_meaning_when_the_text_and_the_list_differ_in_language():
+    """「the cart page slowness is fixed」 left issue_id empty, and an English issue_ref matches no Chinese title."""
+    for system in system_prompts():
+        assert "原文和清單的語言不同（英文、中英夾雜）時，照意思對照清單裡的工單填 issue_id，issue_ref 照原文寫" in system
+
+
 def test_h25_prompt_keeps_a_named_assignee_beside_bang_wo_and_quoted_titles_verbatim():
     for system in system_prompts():
         assert "「幫我」也不影響句中其他人名，「幫我開一張…給小明」的 assignee 照填「小明」" in system

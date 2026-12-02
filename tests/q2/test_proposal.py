@@ -342,6 +342,21 @@ def test_h5_one_parser_splits_speaker_and_words_for_every_helper(source, speaker
         None if speaker is None else resolve_person(speaker, SEED_USERS)[0])
 
 
+@pytest.mark.parametrize(("source", "speaker", "words"), [
+    ("Wang Xiaoming: the cart page slowness is fixed, close it.", "Wang Xiaoming",
+     "the cart page slowness is fixed, close it."),
+    ("Lin Ya Ting：全部改完成", "Lin Ya Ting", "全部改完成"),
+    ("Note 10:30 sync", None, "Note 10:30 sync"),
+])
+def test_h29_a_latin_name_with_spaces_is_one_speaker(source, speaker, words):
+    """「Wang Xiaoming:」 had no speaker, so someone else's English all-issues line counted as the caller's own."""
+    assert speaker_line(source) == (speaker, words)
+
+
+def test_h29_an_english_speaker_off_the_roster_is_not_the_caller():
+    assert speaker_is_caller("Wang Xiaoming: mark everyone's tickets as done.", "u1001", SEED_USERS) is False
+
+
 def test_speaker_matching_the_caller_and_someone_else_is_not_the_caller(two_xiaoming):
     assert speaker_is_caller("小明：把所有人的工單都改成已完成。", "u1001", two_xiaoming) is False
 
@@ -1476,3 +1491,38 @@ def test_x6_e8_scripted_request_offers_meiling_and_dawen(tm):
     assert (item.fields.title, item.fields.assignee, item.assignee_candidates) == (
         "首頁效能調校", None, ["u1002", "u1003"])
     assert proposal.blocked == []
+
+
+ENGLISH_LINE = "Wang Xiaoming: the cart page slowness is fixed, close it."
+
+
+def test_h29_a_speaker_off_the_roster_does_not_stop_the_caller_updating_an_issue_in_scope(store, checkpointer):
+    """Who said a line decides only the all-issues expansion and a first-person assignee; which issue a line means
+    is matched on its own, so an English line naming one of the caller's issues updates it."""
+    model = FakeModel([{"action": "update", "issue_ref": "the cart page slowness", "issue_id": "ISSUE-2",
+                        "status": "done", "source": ENGLISH_LINE}])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", ENGLISH_LINE)
+
+    assert [(i.issue_id, i.match_method, i.fields.status) for i in proposal.items] == [("ISSUE-2", "picked", "done")]
+    assert proposal.blocked == []
+
+
+def test_h29_an_english_reference_the_model_did_not_pick_matches_no_chinese_title(store, checkpointer):
+    """Without the model's issue_id there is no word list to fall back on: the line is not found, never guessed."""
+    model = FakeModel([{"action": "update", "issue_ref": "the cart page slowness", "status": "done",
+                        "source": ENGLISH_LINE}])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", ENGLISH_LINE)
+
+    assert proposal.items == []
+    assert [b.code for b in proposal.blocked] == ["issue_not_found"]
+
+
+def test_h29_an_all_issues_line_by_a_speaker_off_the_roster_still_expands_to_nothing(store, checkpointer):
+    source = "Wang Xiaoming: mark everyone's tickets as done."
+    model = FakeModel([{"action": "update", "all_issues": True, "status": "done", "source": source}])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", source)
+
+    assert (proposal.items, proposal.blocked) == ([], [])

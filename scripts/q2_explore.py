@@ -134,6 +134,10 @@ CASES = [
       "absent": ["搜尋結果排序改版", "ISSUE-4", "金流退款 API 逾時", "ISSUE-6", "沒有修改權限"]}),
     ("english-meeting", XM, "", "Weekly sync\nWang Xiaoming: the cart page slowness is fixed, close it.\n",
      {"items": [update("ISSUE-2", status="done")], "blocked": []}),
+    # Regression (H29): 「Wang Xiaoming:」 is a speaker off the roster, so his all-issues line changes none of the
+    # uploader's issues; the update above shows the same speaker does not stop an issue in scope being matched.
+    ("english-all-done", XM, "", "Weekly sync\nWang Xiaoming: mark everyone's tickets as done.\n",
+     NOTHING_IN_MEETING),
     # Regression: an uploaded line pointing at someone else's issue is 在你的工單裡找不到, not 沒有修改權限.
     ("others-issue-meeting", XM, "", "12/14 站會\n王小明：會員等級頁改成進行中\n",
      {"items": [], "blocked": ["issue_not_found"], "absent": ["會員等級頁改版", "ISSUE-8", "沒有修改權限"]}),
