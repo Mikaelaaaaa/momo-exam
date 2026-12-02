@@ -19,6 +19,7 @@ class MockModel:
         self.meetings = meetings
         self.outputs = outputs
         self.calls = 0
+        self.tokens = 0
 
     @classmethod
     def from_fixtures(cls, root):
