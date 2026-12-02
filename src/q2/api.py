@@ -127,9 +127,19 @@ def create_app(settings):
     return app
 
 
+def model_temperature():
+    """MODEL_TEMPERATURE as a float; unset is 0 (the same sentence read the same way every time). A value that is not
+    a number raises naming it."""
+    value = os.environ.get("MODEL_TEMPERATURE", "0")
+    try:
+        return float(value)
+    except ValueError as e:
+        raise ValueError(f"MODEL_TEMPERATURE must be a number, got {value!r}") from e
+
+
 def app_from_env():
     """For `uvicorn --factory q2.api:app_from_env`. Reads JWT_SECRET, GATEWAY_API_KEY, GATEWAY_BASE_URL, MODEL_NAME,
-    DATA_DIR, PASSWORDS_FILE (default: the seed passwords.json), COOKIE_SECURE ("0" turns the cookie's Secure flag
+    MODEL_TEMPERATURE (model_temperature, default 0), DATA_DIR, PASSWORDS_FILE (default: the seed passwords.json), COOKIE_SECURE ("0" turns the cookie's Secure flag
     off; anything else or unset keeps it on) and MODEL ("gateway", or "mock" with MOCK_FIXTURES pointing at the
     fixtures). Audit lines go to stderr unless the q2.audit logger already has a handler."""
     kind = os.environ["MODEL"]
@@ -139,7 +149,7 @@ def app_from_env():
     elif kind == "gateway":
         client = openai.OpenAI(base_url=os.environ["GATEWAY_BASE_URL"], api_key=os.environ["GATEWAY_API_KEY"],
                                timeout=30, max_retries=2)
-        model = GatewayModel(client, os.environ["MODEL_NAME"], users)
+        model = GatewayModel(client, os.environ["MODEL_NAME"], users, temperature=model_temperature())
     else:
         raise ValueError(f"MODEL must be 'gateway' or 'mock', got {kind!r}")
     settings = Settings(jwt_secret=os.environ["JWT_SECRET"], gateway_key=os.environ["GATEWAY_API_KEY"],

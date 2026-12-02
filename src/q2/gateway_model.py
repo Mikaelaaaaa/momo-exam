@@ -62,11 +62,13 @@ class GatewayModel:
     parse_request(text, issues), each returning a list of item dicts.
     The prompts ask for what the text said (person names, a short description of the issue) and, when the text means
     one of `issues` (the caller's own, [{issue_id, title}]), that issue's id; the server checks the id and maps names
-    to subs (D17). users is accepted for api.py's call and never sent to the model."""
+    to subs (D17). users is accepted for api.py's call and never sent to the model. Every call sends `temperature`
+    (0 unless given): a gateway's own default (gemini: 1) reads the same sentence differently from run to run."""
 
-    def __init__(self, client, model_name, users):
+    def __init__(self, client, model_name, users, temperature=0):
         self.client = client
         self.alias = model_name
+        self.temperature = temperature
         self.calls = 0
         self.tokens = 0
 
@@ -99,6 +101,7 @@ class GatewayModel:
         # optional fields are meant to be left out; the server-side checks stay the trust boundary either way.
         resp = self.client.chat.completions.create(
             model=self.alias,
+            temperature=self.temperature,
             messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": text}],
             response_format={"type": "json_schema",
                              "json_schema": {"name": answer.__name__, "schema": answer.model_json_schema()}},

@@ -56,6 +56,26 @@ def test_extract_returns_items_and_counts_usage():
     assert request["messages"][-1] == {"role": "user", "content": "週會紀錄"}
 
 
+def test_h28_every_model_call_sends_temperature_zero_by_default():
+    """The gateway's default (gemini: 1) made the same sentence pass one run and fail the next."""
+    client = FakeGatewayClient('{"kind": "request"}', json.dumps({"items": []}), json.dumps({"items": []}))
+    model = GatewayModel(client, "gpt-test", USERS)
+
+    model.classify("我有哪些工單？")
+    model.extract("週會紀錄", MINE)
+    model.parse_request("把購物車那張結掉", MINE)
+
+    assert [r["temperature"] for r in client.requests] == [0, 0, 0]
+
+
+def test_h28_the_temperature_given_to_the_model_is_the_one_sent():
+    client = FakeGatewayClient(json.dumps({"items": []}))
+
+    GatewayModel(client, "gpt-test", USERS, temperature=0.3).extract("週會紀錄", MINE)
+
+    assert client.requests[0]["temperature"] == 0.3
+
+
 def test_extract_adds_its_call_and_tokens_to_the_current_request_usage():
     model = GatewayModel(FakeGatewayClient(json.dumps({"items": ITEMS}), total_tokens=321), "gpt-test", USERS)
     spent = {"calls": 0, "tokens": 0}

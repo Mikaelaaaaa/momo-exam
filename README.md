@@ -63,7 +63,7 @@ PYTHONPATH=src uv run uvicorn --factory q2.api:app_from_env --port 8000
 
 ### 跑測試
 
-全部單元與整合測試（預設不含瀏覽器與真模型，目前 909 passed）：
+全部單元與整合測試（預設不含瀏覽器與真模型，目前 916 passed）：
 
 ```bash
 uv run pytest tests/q2
@@ -104,7 +104,7 @@ MODEL_NAME=gemini-2.5-flash GATEWAY_BASE_URL=<gateway> GATEWAY_API_KEY=<金鑰> 
 
 兩支腳本都打真模型，每項期待由程式判定：逐項印 PASS／FAIL，結尾印通過與失敗數，失敗的印出實際回應 JSON，有失敗就 exit 1。期待只檢查 server 保證的事（對到哪張工單、什麼狀態、擋下的 code），不比標題措辭；兩種讀法都合理的列成 `any_of`。使用者實測抓到的每個 case 都收進去當回歸。
 
-先用真模型、全新種子資料起服務（`MODEL=gateway`，其餘變數同「本機跑」，再加 `MODEL_NAME`、`GATEWAY_BASE_URL`、`GATEWAY_API_KEY`），再依序跑：
+先用真模型、全新種子資料起服務（`MODEL=gateway`，其餘變數同「本機跑」，再加 `MODEL_NAME`、`GATEWAY_BASE_URL`、`GATEWAY_API_KEY`；`MODEL_TEMPERATURE` 不設就是 0，每次呼叫都帶，同一句每次讀法一樣），再依序跑：
 
 ```bash
 Q2_BASE_URL=http://127.0.0.1:8000 uv run python scripts/q2_explore.py
@@ -148,6 +148,7 @@ Q2_BASE_URL=http://127.0.0.1:8000 uv run python scripts/q2_scenarios.py
 | 補 | 同一份會議紀錄重傳只差空白（換行符號、行尾空白、前後空白、空行、只有空白的行）回到同一張卡，不呼叫模型；送出後的唯讀卡，停用的那筆顯示「已停用」，被擋的寫「未寫入（原因）」 | `src/q2/api.py:paste_hash`、`src/q2/static/index.html:outcomeLine`（`outcome_label` 由 server 給） | `tests/q2/test_api.py::test_repaste_differing_only_in_whitespace_is_200_with_same_thread_and_no_model_call`、`tests/q2/test_frontend_static.py::test_h21_a_line_left_disabled_shows_the_servers_outcome_label_not_unwritten` |
 | 補 | 附檔就是會議紀錄（server 知道它是上傳的），不問模型分類；只有純打字才分類 | `src/q2/api.py:post_chat` | `tests/q2/test_chat.py::test_h10_an_uploaded_file_is_a_meeting_without_asking_the_model_what_it_is` |
 | 補 | 模型回答用 `response_format` 的 `json_schema`，schema 由 pydantic model（`ProposedItems`、`Classification`）產生，不手寫第二份；回來的 JSON 仍逐筆 `model_validate`，不合就擋「格式檢查」。標題規則（去頭尾空白、1 到 200 字）是同一個型別 `domain.Title`，解析與送出共用 | `src/q2/gateway_model.py:GatewayModel`、`src/q2/domain.py:ProposedItems`、`src/q2/domain.py:Classification`、`src/q2/domain.py:Title` | `tests/q2/test_gateway_model.py::test_extract_and_parse_request_send_the_proposed_items_schema_as_response_format`、`tests/q2/test_gateway_model.py::test_classify_sends_the_classification_schema_with_every_kind`、`tests/q2/test_submit.py::test_h11_the_model_and_the_submission_share_one_title_rule` |
+| 補 | 每次模型呼叫都帶 `temperature`，預設 0（`MODEL_TEMPERATURE` 可改，不是數字就啟動失敗並寫出值）；manifest 寫明 0。Gateway 自己的預設（gemini 是 1）讓同一句這次過、下次不過 | `src/q2/gateway_model.py:GatewayModel`、`src/q2/api.py:model_temperature`、`deploy/q2/k8s.yaml` | `tests/q2/test_gateway_model.py::test_h28_every_model_call_sends_temperature_zero_by_default`、`tests/q2/test_gateway_model.py::test_h28_the_temperature_given_to_the_model_is_the_one_sent`、`tests/q2/test_api.py::test_h28_app_from_env_reads_model_temperature_defaulting_to_zero`、`tests/q2/test_api.py::test_h28_app_from_env_names_a_model_temperature_that_is_not_a_number`、`tests/q2/test_deploy_manifest.py::test_h28_the_model_runs_at_temperature_zero` |
 | 補 | 單一來源：狀態值與標籤（`domain.STATUS_LABELS`）、範圍判斷（`store.in_scope`）、「沒有變更」文字、上傳上限、登入鎖定分鐘數、卡頂提示語都只在 server 一處；頁面由 `GET /config`（不需登入）與卡片的 `message` 取得 | `src/q2/api.py:config`、`src/q2/domain.py:STATUS_LABELS`、`src/q2/store.py:IssueStore.in_scope`、`src/q2/cards.py:render` | `tests/q2/test_single_source.py::test_config_returns_the_server_constants_without_a_login`、`tests/q2/test_single_source.py::test_status_values_and_labels_have_one_source`、`tests/q2/test_single_source.py::test_can_update_follows_store_in_scope`、`tests/q2/test_single_source.py::test_page_holds_no_copy_of_server_numbers_labels_or_card_intros`、`tests/q2/test_card_templates.py::test_meeting_card_message_counts_its_items` |
 
 部署設定在 `deploy/q2/` 的位置：

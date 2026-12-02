@@ -486,6 +486,38 @@ def test_app_from_env_gateway_client_times_out_after_30_seconds(monkeypatch, tmp
     assert (client.timeout, client.max_retries) == (30, 2)
 
 
+@pytest.mark.parametrize(("value", "temperature"), [(None, 0.0), ("0", 0.0), ("0.2", 0.2)])
+def test_h28_app_from_env_reads_model_temperature_defaulting_to_zero(monkeypatch, tmp_path, bare_audit_logger,
+                                                                     passwords_file, value, temperature):
+    for k, v in ENV.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("PASSWORDS_FILE", str(passwords_file))
+    monkeypatch.setenv("MODEL", "gateway")
+    monkeypatch.setenv("GATEWAY_BASE_URL", "http://gateway.test/v1")
+    monkeypatch.setenv("MODEL_NAME", "gpt-test")
+    if value is None:
+        monkeypatch.delenv("MODEL_TEMPERATURE", raising=False)
+    else:
+        monkeypatch.setenv("MODEL_TEMPERATURE", value)
+
+    assert app_from_env().state.model.temperature == temperature
+
+
+def test_h28_app_from_env_names_a_model_temperature_that_is_not_a_number(monkeypatch, tmp_path, passwords_file):
+    for k, v in ENV.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("PASSWORDS_FILE", str(passwords_file))
+    monkeypatch.setenv("MODEL", "gateway")
+    monkeypatch.setenv("GATEWAY_BASE_URL", "http://gateway.test/v1")
+    monkeypatch.setenv("MODEL_NAME", "gpt-test")
+    monkeypatch.setenv("MODEL_TEMPERATURE", "cold")
+
+    with pytest.raises(ValueError, match="MODEL_TEMPERATURE.*'cold'"):
+        app_from_env()
+
+
 @pytest.mark.parametrize("missing",["JWT_SECRET", "GATEWAY_API_KEY", "DATA_DIR", "MODEL", "MOCK_FIXTURES"])
 def test_app_from_env_names_a_missing_variable(monkeypatch, tmp_path, passwords_file, missing):
     for k, v in ENV.items():
