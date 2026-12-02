@@ -1,0 +1,9 @@
+.git
+.venv
+.claude
+.pytest_cache
+tests
+openspec
+**/__pycache__
+*.db
+.env
