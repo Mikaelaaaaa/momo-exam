@@ -7,9 +7,11 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 from pydantic import ValidationError
 
-from q2.domain import (ALL_ISSUES, NO_MATCH, OTHER_REPLY, OUT_OF_SCOPE, REPORTER_NOTE, UNKNOWN_PERSON, Blocked,
-                       CardItem, Fields, Proposal, ProposedItem, Submission, SubmitResult)
-from q2.resolve import Match, match_issue, resolve_person
+from q2.cards import STATUS_LABELS
+from q2.domain import (ALL_ISSUES, MINE_HEADER, NO_ISSUES, NO_ISSUES_TO_CHANGE, NO_ITEMS, NO_MATCH, OTHER_REPLY,
+                       OUT_OF_SCOPE, REPORTER_NOTE, UNKNOWN_PERSON, WHICH_ISSUE, Blocked, CardItem, Fields, Proposal,
+                       ProposedItem, Submission, SubmitResult)
+from q2.resolve import Match, is_first_person, match_issue, resolve_person, said_names, said_subs, says_first_person
 from q2.store import digest
 from q2.submit import CLAIMED, all_blocked, apply_submission
 from q2.tools import IssueTools
@@ -56,13 +58,47 @@ def spoken_words(source):
     return words if mark else source
 
 
+def which_issue(issues):
+    """WHICH_ISSUE then one 「issue_id title」 line per issue in the order given, or NO_ISSUES_TO_CHANGE for none."""
+    if not issues:
+        return NO_ISSUES_TO_CHANGE
+    return "\n".join([WHICH_ISSUE, *(f"{i['issue_id']} {i['title']}" for i in issues)])
+
+
+def mine_reply(issues):
+    """MINE_HEADER then one 「issue_id title（status label）」 line per issue in the order given, or NO_ISSUES."""
+    if not issues:
+        return NO_ISSUES
+    return "\n".join([MINE_HEADER, *(f"{i['issue_id']} {i['title']}（{STATUS_LABELS[i['status']]}）" for i in issues)])
+
+
 def speaker_is_caller(source, sub, users):
     """True when the line has no 「名字：」 prefix (full-width colon), or its name resolves to the caller alone."""
     name, mark, _ = source.partition("：")
     return not mark or resolve_person(name, users) == [sub]
 
 
-def resolve_item(item, kind, issues, scope_ids, users):
+def first_person_sub(source, kind, sub, users):
+    """Who 「我」 in the line is: the caller `sub` in a request; in a meeting the one person the 「名字：」 prefix
+    resolves to, or None when the line has no prefix or it resolves to no one or to several people."""
+    if kind == "request":
+        return sub
+    name, mark, _ = source.partition("：")
+    speakers = resolve_person(name, users) if mark else []
+    return speakers[0] if len(speakers) == 1 else None
+
+
+def said_in_sentence(said, words, me, users):
+    """Whether an update's said assignee comes from its own sentence `words`: every name of it is written there (a
+    first-person one counts when says_first_person), or it names `me` while the sentence speaks in the first person
+    (「王小明：訂單查詢分頁那張我接手」 said as 王小明)."""
+    first = says_first_person(words)
+    if first and me is not None and resolve_person(said, users) == [me]:
+        return True
+    return all(first if is_first_person(name) else name in words for name in said_names(said))
+
+
+def resolve_item(item, kind, sub, issues, scope_ids, users):
     """Map one ProposedItem dict to the issue store and the roster. Returns ("blocked", Blocked dict) or
     ("candidate", item dict with issue_id, issue_ref, match_method, match_ratio, assignee (a sub, or None when the
     user picks on the card), assignee_said, assignee_candidates and note).
@@ -76,9 +112,13 @@ def resolve_item(item, kind, issues, scope_ids, users):
     caller's scope is blocked OUT_OF_SCOPE naming no issue unless the caller typed its id; an update with nothing
     found is blocked NO_MATCH, or OUT_OF_SCOPE with the id when the reference is an issue id, so a nonexistent id
     reads the same as someone else's. A flow A create without a title is blocked as schema; a create without a
-    status is todo, and a create without an assignee goes on the card with none, for the user to pick. A name
-    said for the assignee that matches no one is blocked UNKNOWN_PERSON. The reporter named for a create becomes a
-    note; the caller is always the reporter, and an update cannot change its reporter."""
+    status is todo, and a create without an assignee goes on the card with none, for the user to pick. An update
+    keeps a said assignee only per said_in_sentence and a title only when its sentence has it. The said assignee
+    maps to subs by said_subs, a first-person word being first_person_sub (the caller `sub` in a request, the line's
+    speaker in a meeting): any name matching no one is blocked UNKNOWN_PERSON; several people (one ambiguous name,
+    or several names) go on the card as candidates; a first-person word whose speaker is unknown leaves the
+    assignee unsaid. The reporter named for a create becomes a note; the caller is always the reporter, and an
+    update cannot change its reporter."""
     if item["all_issues"]:
         return "blocked", blocked_line(None, item, ALL_ISSUES, "no_permission")
     picked = item["issue_id"]
@@ -104,11 +144,12 @@ def resolve_item(item, kind, issues, scope_ids, users):
     if found is not None and found.issue["issue_id"] not in scope_ids:
         return "blocked", blocked_line(ref.strip() if found.method == "id" else None, item, OUT_OF_SCOPE,
                                        "no_permission")
+    me = first_person_sub(item["source"], kind, sub, users)
     if found is not None:
         # The model may fill an update's assignee or title from elsewhere in the text (a whole meeting reassigned to
         # whoever spoke next), so an update keeps only what its own sentence says.
         words = spoken_words(item["source"])
-        if item["assignee"] is not None and item["assignee"] not in words:
+        if item["assignee"] is not None and not said_in_sentence(item["assignee"], words, me, users):
             item = {**item, "assignee": None}
         if item["title"] is not None and item["title"] not in words:
             item = {**item, "title": None}
@@ -117,7 +158,9 @@ def resolve_item(item, kind, issues, scope_ids, users):
     if found is None and item["status"] is None:
         item = {**item, "status": "todo"}
     issue_id = None if found is None else found.issue["issue_id"]
-    subs = None if item["assignee"] is None else resolve_person(item["assignee"], users)
+    subs = None if item["assignee"] is None else said_subs(item["assignee"], me, users)
+    if subs is None:
+        item = {**item, "assignee": None}
     if subs == []:
         return "blocked", blocked_line(issue_id, item, UNKNOWN_PERSON, "person_not_found")
     assignee = subs[0] if subs is not None and len(subs) == 1 else None
@@ -153,8 +196,9 @@ class State(TypedDict, total=False):
 
 class TaskManager:
     """The task_manager graph. A thread started without a kind (chat) first asks the model to classify the text:
-    "meeting" and "request" continue to parse, "other" ends at answer with OTHER_REPLY and no proposal.
-    kind "meeting" (flow A) and kind "request" (flow B) both run parse, match, check.
+    "meeting" and "request" continue to parse; "mine" and "other" end at answer with a reply and no proposal.
+    kind "meeting" (flow A) and kind "request" (flow B) both run parse, match, check; a request that matched no issue
+    ends at check with a reply listing the caller's issues.
     The graph stops at confirm until the user submits or cancels, so nothing is written before that."""
 
     def __init__(self, model, store, users, checkpointer):
@@ -173,7 +217,7 @@ class TaskManager:
         builder.add_edge("answer", END)
         builder.add_edge("parse", "match")
         builder.add_edge("match", "check")
-        builder.add_edge("check", "confirm")
+        builder.add_conditional_edges("check", self.after_check, ["confirm", END])
         builder.add_edge("confirm", END)
         self.graph = builder.compile(checkpointer=checkpointer)
 
@@ -184,9 +228,12 @@ class TaskManager:
         return {"kind": self.model.classify(state["text"])}
 
     def after_classify(self, state):
-        return "answer" if state["kind"] == "other" else "parse"
+        return "answer" if state["kind"] in ("mine", "other") else "parse"
 
     def answer(self, state):
+        """mine: the caller's in-scope issues read from the store (mine_reply); other: OTHER_REPLY. No model call."""
+        if state["kind"] == "mine":
+            return {"status": "answered", "reply": mine_reply(self.store.in_scope(state["sub"]))}
         return {"status": "answered", "reply": OTHER_REPLY}
 
     def parse(self, state):
@@ -233,7 +280,7 @@ class TaskManager:
         for item in state["candidates"]:
             if item["source"] in not_callers and not item["all_issues"] and item["issue_id"] is not None:
                 continue
-            outcome, value = resolve_item(item, state["kind"], issues, scope_ids, self.users)
+            outcome, value = resolve_item(item, state["kind"], state["sub"], issues, scope_ids, self.users)
             (candidates if outcome == "candidate" else blocked).append(value)
         updates = Counter(i["source"] for i in state["candidates"] if i["action"] == "update")
         covering = {i["source"] for i in state["candidates"] if i["all_issues"]}
@@ -244,10 +291,16 @@ class TaskManager:
 
     def check(self, state):
         """Build the Proposal from the resolved candidates. An update whose issue left the caller's scope since match
-        is blocked OUT_OF_SCOPE; an update with no field to change is blocked 沒有要改的欄位, and a later update of an
-        issue already on the card is blocked 與第 N 筆是同一張工單 (N the earlier line's index). The rest become
-        CardItems numbered from 0, an update's fields being the issue's current values overlaid with the proposed
-        ones; an assignee name matching several people overlays None. Returns {"proposal": dict, "status": "open"}."""
+        is blocked OUT_OF_SCOPE. A request update whose every new value equals the issue's current one is blocked
+        沒有要改的欄位 (no_change), and so is a meeting update with no new value; a request update with no new value
+        goes on the card with the current values and `pick` set to the field the model said was mentioned, for the
+        user to choose. A later update of an issue already on the card is blocked 與第 N 筆是同一張工單 (N the earlier
+        line's index). The rest become CardItems numbered from 0, an update's fields being the issue's current values
+        overlaid with the proposed ones; an assignee name matching several people overlays None.
+        Returns {"proposal": dict, "status": "open"}, except when no line reaches the card: a request with nothing
+        blocked or only issue_not_found lines, and a meeting with nothing blocked, end the thread without a card as
+        {"proposal", "status": "answered", "reply"}, the reply being which_issue(the caller's issues) for a request and
+        NO_ITEMS for a meeting."""
         scope = {i["issue_id"]: i for i in self.store.in_scope(state["sub"])}
         items, blocked = [], list(state["blocked"])
         on_card = {}
@@ -268,7 +321,11 @@ class TaskManager:
             proposed = {f: item[f] for f in ("title", "status") if item[f] is not None}
             if item["assignee_said"] is not None:
                 proposed["assignee"] = item["assignee"]
-            if not proposed:
+            to_pick = not proposed and state["kind"] == "request"
+            # A meeting line equal to the current values stays: a create whose title matches an issue (D4) becomes
+            # such an update, and the user decides on the card.
+            same = state["kind"] == "request" and all(before[f] == value for f, value in proposed.items())
+            if (not proposed and not to_pick) or (proposed and same):
                 blocked.append(blocked_line(item["issue_id"], item, NOTHING_TO_CHANGE, "no_change"))
                 continue
             if item["issue_id"] in on_card:
@@ -279,9 +336,19 @@ class TaskManager:
             on_card[item["issue_id"]] = len(items)
             items.append(CardItem(index=len(items), action="update", issue_id=item["issue_id"],
                                   version=current["version"], before=Fields(**before),
-                                  fields=Fields(**{**before, **proposed}), source=item["source"], **mapping))
+                                  fields=Fields(**{**before, **proposed}), source=item["source"],
+                                  pick=item["field"] if to_pick else None, **mapping))
         proposal = Proposal(kind=state["kind"], items=items, blocked=[Blocked(**b) for b in blocked])
+        if items:
+            return {"proposal": proposal.model_dump(), "status": "open"}
+        if state["kind"] == "request" and all(b["code"] == "issue_not_found" for b in blocked):
+            return {"proposal": proposal.model_dump(), "status": "answered", "reply": which_issue(list(scope.values()))}
+        if state["kind"] == "meeting" and not blocked:
+            return {"proposal": proposal.model_dump(), "status": "answered", "reply": NO_ITEMS}
         return {"proposal": proposal.model_dump(), "status": "open"}
+
+    def after_check(self, state):
+        return END if state["status"] == "answered" else "confirm"
 
     def confirm(self, state):
         decision = interrupt(state["proposal"])
@@ -306,7 +373,8 @@ class TaskManager:
 
     def card(self, thread_id):
         """{sub, kind, text, status, proposal, result, reply} of the thread, or None when it does not exist.
-        reply is set only for kind "other", whose proposal and result stay None."""
+        reply is set only on a thread that ended without a card (status "answered"): kind "mine" or "other", whose proposal and
+        result stay None, and a request that matched no issue, whose proposal keeps the blocked lines for the audit."""
         values = self.graph.get_state({"configurable": {"thread_id": thread_id}}).values
         if not values:
             return None

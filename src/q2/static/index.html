@@ -52,6 +52,7 @@ main{flex:1;display:flex;min-height:0}
 .fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px 12px}
 .fields label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--muted)}
 .fields input,.fields select{padding:6px 8px;border:1px solid var(--line);border-radius:6px;color:var(--text);background:#fff}
+.fields .pick{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-weak)}
 .diff{font-size:12px;color:var(--muted)}
 .diff select{padding:2px 6px;border:1px solid var(--line);border-radius:6px;color:var(--text);background:#fff;max-width:100%}
 .item.off .fields,.item.off .diff,.item.off .src{display:none}
@@ -301,9 +302,9 @@ async function send(){
   scroll();
 }
 
-/* 一則 /chat 回覆或 /conversation 的一筆：other 是一句話，其他是確認卡 */
+/* 一則 /chat 回覆或 /conversation 的一筆：沒有卡的是一則文字回覆，其他是確認卡 */
 function showReply(entry){
-  if (entry.kind === "other") { $("thread").append(botMsg(entry.reply)); return; }
+  if (entry.card === null) { $("thread").append(botMsg(entry.reply)); return; }
   if (shownThreads.has(entry.thread_id)) { $("thread").append(botMsg("這份會議紀錄之前送過了，確認卡在上面。")); return; }
   shownThreads.add(entry.thread_id);
   const card = entry.card;
@@ -344,7 +345,7 @@ function blockedPart(card){
 
 /* 可編輯卡：每筆的狀態存在 DOM（data-enabled、各欄位的值），送出時從 DOM 收 */
 function fillEditable(box, card){
-  box.className = "card"; box.dataset.status = "open";
+  box.className = "card"; box.dataset.status = "open"; box.dataset.template = card.template.name;
   const head = el("div",{class:"card-head"}, el("strong",{},"確認卡"), el("span",{class:"tpl"}, tplName(card)));
   const rows = card.items.map(item => editableLine(item, box));
   const cancel = el("button",{"data-testid":"card-cancel"},"取消");
@@ -359,6 +360,11 @@ function fillEditable(box, card){
 function editableLine(item, box){
   const row = el("div",{class:"item","data-testid":"card-line","data-index":String(item.index),"data-enabled":"true",
     "data-issue-id": item.issue_id === null ? "" : item.issue_id, "data-action":item.action});
+  if (item.before) {
+    row.setAttribute("data-before-title", item.before.title);
+    row.setAttribute("data-before-assignee", item.before.assignee.value);
+    row.setAttribute("data-before-status", item.before.status.value);
+  }
   const toggle = el("button",{class:"link","data-testid":"line-toggle"},"停用");
   toggle.addEventListener("click", () => toggleLine(row, toggle, box));
   const name = el("span",{class:"title"}, heading(item.issue_id, item.title));
@@ -367,15 +373,22 @@ function editableLine(item, box){
 
   const title = el("input",{"data-testid":"line-title","data-field":"title"}); title.value = item.title;
   const who = el("select",{"data-testid":"line-assignee","data-field":"assignee"});
-  if (item.assignee.value === null) who.append(el("option",{value:""},"請選擇"));
+  const pickWho = item.assignee.value === null || item.pick === "assignee";
+  if (pickWho) who.append(el("option",{value:""},"請選擇"));
   for (const c of item.assignee.choices) who.append(el("option",{value:c.value},c.label));
-  who.value = item.assignee.value === null ? "" : item.assignee.value;
+  who.value = pickWho ? "" : item.assignee.value;
   const st = el("select",{"data-testid":"line-status","data-field":"status"});
+  if (item.pick === "status") st.append(el("option",{value:""},"請選擇"));
   for (const c of item.status.choices) st.append(el("option",{value:c.value},c.label));
-  st.value = item.status.value;
+  st.value = item.pick === "status" ? "" : item.status.value;
+  /* 對話只說要改哪個欄位、沒說新值：那一欄標出來，下拉停在「請選擇」 */
+  title.classList.toggle("pick", item.pick === "title");
+  who.classList.toggle("pick", item.pick === "assignee");
+  st.classList.toggle("pick", item.pick === "status");
   if (isNew) title.placeholder = "請輸入標題";
   title.addEventListener("input", () => updateCount(box));
   who.addEventListener("change", () => updateCount(box));
+  st.addEventListener("change", () => updateCount(box));
   row.append(el("div",{class:"fields"}, el("label",{},"標題",title), el("label",{},"負責人",who), el("label",{},"狀態",st)));
   if (item.assignee.hint) row.append(el("div",{class:"diff"}, item.assignee.hint));
 
@@ -385,7 +398,7 @@ function editableLine(item, box){
     st.addEventListener("change", () => showBefore(before, item.before, st));
     row.append(before);
   }
-  if (item.issue && item.issue.method !== "id") row.append(issueLine(item.issue, row, name, title));
+  if (item.issue && item.issue.method !== "id") row.append(issueLine(item.issue, row, name, title, box));
   if (isNew) row.append(el("div",{class:"diff"}, "建立者固定是你（" + myName + "）" + (item.note ? "。" + item.note : "")));
   row.append(el("div",{class:"src"}, "出自：「" + item.source + "」"));
   return row;
@@ -395,11 +408,11 @@ function showBefore(div, before, st){
   div.textContent = "狀態：" + before.status.label + " → " + st.selectedOptions[0].textContent;
 }
 
-function issueLine(issue, row, name, title){
+function issueLine(issue, row, name, title, box){
   const pick = el("select",{"data-testid":"card-line-issue"});
   for (const c of issue.choices) pick.append(el("option",{value:c.value},c.label));
   pick.value = issue.id;
-  pick.addEventListener("change", () => repoint(pick, row, name, title));
+  pick.addEventListener("change", () => repoint(pick, row, name, title, box));
   const line = el("div",{class:"diff"}, "對應工單：「" + issue.ref + "」→ ", pick);
   if (issue.method === "contains") line.append("（包含）");
   if (issue.method === "similar") line.append("（相似度 " + Number(issue.ratio).toFixed(2) + "）");
@@ -407,12 +420,13 @@ function issueLine(issue, row, name, title){
 }
 
 /* 換對應的工單：標題欄換成那張的標題，免得把原本那張的標題寫到新的那張；修改前對照只屬於原本那張，換掉就藏起來 */
-function repoint(pick, row, name, title){
+function repoint(pick, row, name, title, box){
   const label = pick.selectedOptions[0].textContent;
   name.textContent = heading(pick.value, label);
   title.value = label;
   const before = row.querySelector('[data-testid="line-before"]');
   if (before) before.classList.toggle("hidden", pick.value !== row.dataset.issueId);
+  updateCount(box);
 }
 
 function toggleLine(row, toggle, box){
@@ -427,14 +441,30 @@ function updateCount(box){
   const submit = box.querySelector('[data-testid="card-submit"]');
   if (!submit) return;
   const n = box.querySelectorAll('[data-testid="card-line"][data-enabled="true"]').length;
-  submit.textContent = "送出 " + n + " 筆"; submit.disabled = n === 0 || incomplete(box);
+  submit.textContent = "送出 " + n + " 筆"; submit.disabled = n === 0 || incomplete(box) || unchanged(box);
 }
 
-/* 啟用中的新增筆缺標題或負責人時不能送出；送出時 server 照樣再擋一次 */
+/* 啟用中的新增筆缺標題或負責人、或待選的欄位還停在「請選擇」時不能送出；送出時 server 照樣再擋一次 */
 function incomplete(box){
   return Array.from(box.querySelectorAll('[data-testid="card-line"][data-enabled="true"]')).some(row =>
-    row.dataset.action === "create" && (row.querySelector('[data-field="title"]').value.trim() === "" || row.querySelector('[data-field="assignee"]').value === ""));
+    (row.dataset.action === "create" && (row.querySelector('[data-field="title"]').value.trim() === "" || row.querySelector('[data-field="assignee"]').value === ""))
+    || row.querySelector('select.pick option[value=""]:checked') !== null);
 }
+
+/* 對話要求的卡：啟用中的每一筆都跟修改前一樣時沒有東西可送；server 對沒改的修改筆同樣擋下 */
+function unchanged(box){
+  if (box.dataset.template !== "issue-update") return false;
+  return Array.from(box.querySelectorAll('[data-testid="card-line"][data-enabled="true"]')).every(sameAsBefore);
+}
+function sameAsBefore(row){
+  if (row.dataset.action !== "update") return false;
+  const pick = row.querySelector('[data-testid="card-line-issue"]');
+  return (!pick || pick.value === row.dataset.issueId)
+    && fieldValue(row, "title") === row.dataset.beforeTitle
+    && fieldValue(row, "assignee") === row.dataset.beforeAssignee
+    && fieldValue(row, "status") === row.dataset.beforeStatus;
+}
+function fieldValue(row, field){ return row.querySelector('[data-field="' + field + '"]').value; }
 
 function collect(box){
   return Array.from(box.querySelectorAll('[data-testid="card-line"]'), row => {

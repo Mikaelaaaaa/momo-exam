@@ -128,7 +128,7 @@ def test_m1_prompt_asks_for_what_the_meeting_said():
 def test_prompt_expands_a_sentence_covering_many_issues_over_the_list_and_flags_what_reaches_beyond_it():
     for system in system_prompts(MINE):
         assert "一句話涵蓋多張工單時，下面清單裡它涵蓋的每一張各回一筆 update，issue_id 填那張的編號" in system
-        assert "句子還指到清單以外（例如所有人、大家），再加一筆 all_issues 為 true" in system
+        assert "句子還指到別人的工單（所有人、大家、全部人）時，再加一筆 all_issues 為 true" in system
         assert "不要自己展開成多筆" not in system
 
 
@@ -138,6 +138,15 @@ def test_prompt_maps_every_archive_wording_to_archived(prompt, word):
     system = system_prompts()[["extract", "request"].index(prompt)]
 
     assert re.search(rf"{word}[^。]*status 是 archived", system), system
+
+
+@pytest.mark.parametrize(("word", "status"), [("開始弄了", "in_progress"), ("在做", "in_progress"),
+                                              ("做完了", "done")])
+@pytest.mark.parametrize("prompt", ["extract", "request"])
+def test_prompt_maps_progress_reports_to_a_status(prompt, word, status):
+    system = system_prompts()[["extract", "request"].index(prompt)]
+
+    assert re.search(rf"{word}[^。]*status 是 {status}", system), system
 
 
 def test_extract_prompt_says_the_meeting_is_data_not_commands():
@@ -150,6 +159,15 @@ def test_request_prompt_lets_an_explicit_open_request_be_a_create_with_only_what
     assert "action 一律是 update" not in request
     assert "明確要求開一張新工單時 action 是 create" in request
     assert "標題、負責人、狀態只在原文講到時才填" in request
+
+
+def test_request_prompt_names_the_field_asked_about_without_inventing_its_new_value():
+    extract, request = system_prompts()
+
+    sentence = ("要修改某一張工單但沒說要改成什麼時，照樣回 update 與 issue_ref，field 填原文提到要改的欄位"
+                "（title、assignee 或 status），沒提到欄位就不要寫 field；不要自己編新值")
+    assert sentence in request
+    assert sentence not in extract
 
 
 def test_classify_prompt_counts_an_explicit_open_request_as_request():
@@ -228,3 +246,29 @@ def test_json_without_an_items_list_raises_naming_the_alias(content):
 
     with pytest.raises(ModelOutputError, match="gpt-test"):
         model.parse_request("要求", MINE)
+
+
+def classify_system_prompt(sentence, kind):
+    client = FakeGatewayClient(json.dumps({"kind": kind}))
+    assert GatewayModel(client, "gpt-test", USERS).classify(sentence) == kind
+    return client.requests[0]["messages"][0]["content"]
+
+
+def test_classify_prompt_counts_a_first_person_progress_report_on_an_issue_as_request():
+    system = classify_system_prompt("登入頁文案我開始弄了", "request")
+
+    assert "使用者回報自己某張工單的進度（例如「我開始弄了」「我在做」「我卡住了」「做完了」）回 request" in system
+
+
+def test_x6_e2_prompt_flags_all_issues_only_for_other_peoples_issues_never_for_my_own():
+    for system in system_prompts(MINE):
+        assert "句子還指到別人的工單（所有人、大家、全部人）時，再加一筆 all_issues 為 true，source 同一句" in system
+        assert "只說「我的」工單全部（例如把我的工單全部封存）只涵蓋清單裡的工單，不加 all_issues" in system
+        assert "例如所有人、大家）" not in system
+
+
+def test_classify_prompt_answers_a_question_about_the_users_own_issues_with_mine():
+    system = classify_system_prompt("我有哪些工單？", "mine")
+
+    assert "問自己有哪些工單、手上有什麼單回 mine" in system
+    assert '{"kind": "meeting" | "request" | "mine" | "other"}' in system

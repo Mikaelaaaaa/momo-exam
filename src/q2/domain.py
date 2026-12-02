@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 Status = Literal["todo", "in_progress", "done", "archived"]
 Action = Literal["create", "update"]
 MatchMethod = Literal["picked", "id", "contains", "similar"]
+FieldName = Literal["title", "assignee", "status"]
 
 # Every reason and reply text shown to the user, defined once (m-contract.md).
 OUT_OF_SCOPE = "這張工單不在你的範圍"
@@ -14,8 +15,14 @@ ALL_ISSUES = "只能改你負責或建立的工單"
 NO_MATCH = "找不到對應的工單"
 UNKNOWN_PERSON = "找不到這個人"
 AMBIGUOUS_ASSIGNEE = "有兩個人符合，請在卡上選"
+SEVERAL_ASSIGNEES = "說到{count}，請選一位負責人"
 REPORTER_NOTE = "會議要求建立者寫{reporter}，已改成你本人"
-OTHER_REPLY = "這段內容裡沒有找到待辦。"
+OTHER_REPLY = "我可以幫你整理會議紀錄的待辦、修改你負責或建立的工單，或開一張新工單。貼上會議紀錄，或直接說要改哪一張。"
+NO_ITEMS = "這段內容裡沒有找到待辦。"
+MINE_HEADER = "你目前的工單："
+NO_ISSUES = "你目前沒有工單。"
+WHICH_ISSUE = "找不到你說的是哪一張工單，請說是哪一張："
+NO_ISSUES_TO_CHANGE = "你目前沒有可以修改的工單。"
 
 BlockedCode = Literal["no_permission", "issue_not_found", "person_not_found", "missing_fields", "invalid_value",
                       "duplicate", "no_change"]
@@ -43,7 +50,8 @@ class Strict(BaseModel):
 class ProposedItem(Strict):
     """One item as the model extracted it, in the meeting's own words: people by name, issues by a short description
     (`issue_ref`), never a sub. `issue_id` is set only when the model picked the issue from the list of the caller's
-    issues it was shown; the server still checks it is one of them. Any extra key fails validation."""
+    issues it was shown; the server still checks it is one of them. `field` names the field a request asked to change
+    without saying its new value. Any extra key fails validation."""
 
     action: Action
     issue_ref: str | None = None
@@ -53,6 +61,7 @@ class ProposedItem(Strict):
     assignee: str | None = None
     reporter: str | None = None
     status: Status | None = None
+    field: FieldName | None = None
     source: str
 
 
@@ -70,7 +79,7 @@ class CardItem(Strict):
     """One confirmable line on the card. `before` and `version` are set for an update, None for a create.
     issue_ref, match_method and match_ratio say how the meeting's wording found an update's issue; assignee_said is
     the name the meeting used, assignee_candidates the subs when it matched several people; note is the reporter
-    notice of a create."""
+    notice of a create; pick is the field the user still has to choose on a request update that said no new value."""
 
     index: int
     action: Action
@@ -85,6 +94,7 @@ class CardItem(Strict):
     assignee_said: str | None = None
     assignee_candidates: list[str] | None = None
     note: str | None = None
+    pick: FieldName | None = None
 
 
 class Blocked(Strict):

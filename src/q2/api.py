@@ -173,13 +173,13 @@ def current_claims(request: Request):
 
 
 def owned_card(request, thread_id, claims):
-    """TaskManager.card of a thread the caller owns. 404 with one body whether the thread is missing, foreign, or a
-    kind "other" thread, which has no card."""
+    """TaskManager.card of a thread the caller owns. 404 with one body whether the thread is missing, foreign, or
+    answered with a reply (kind "mine" or "other", or a request that matched no issue), which has no card."""
     if request.app.state.index.owner(thread_id) != claims["sub"]:
         raise HTTPException(404, "card not found")
     audit.note(request, thread_id=thread_id)
     card = request.app.state.tm.card(thread_id)
-    if card["kind"] == "other":
+    if card["reply"] is not None:
         raise HTTPException(404, "card not found")
     return card
 
@@ -301,9 +301,11 @@ def chat_text(body):
 @router.post("/chat")
 def post_chat(request: Request, claims: dict = Depends(current_claims), body: ChatBody = Depends(chat_body)):
     """One entry for everything the user sends. The graph's first node classifies the text (chat_text) as meeting,
-    request or other. 201 whenever a new thread was made; 200 with the earlier thread and no model call when the same
-    user sent the same meeting (paste_hash) before. meeting and request: {thread_id, kind, card}. other:
-    {thread_id, kind: "other", reply, card: null}. Only meetings are deduplicated: a request or other message sent
+    request, mine or other. 201 whenever a new thread was made; 200 with the earlier thread and no model call when the
+    same user sent the same meeting (paste_hash) before. meeting and request: {thread_id, kind, card}. mine (the
+    caller's issues, read from the store with no further model call), other, and a
+    request that matched none of the caller's issues: {thread_id, kind, reply, card: null}. Only meetings are
+    deduplicated: a request or other message sent
     again gets a new thread. 413 when the body exceeds MAX_CHAT_BYTES (chat_body) or text and file content together
     exceed MAX_CHAT_CHARS. 502 with no thread when the model output is unusable."""
     audit.note(request, has_file=body.file is not None)
@@ -324,10 +326,11 @@ def post_chat(request: Request, claims: dict = Depends(current_claims), body: Ch
             code = 201
     card = tm.card(thread_id)
     audit.note(request, thread_id=thread_id, kind=card["kind"])
-    if card["kind"] == "other":
-        return JSONResponse({"thread_id": thread_id, "kind": "other", "reply": card["reply"], "card": None},
+    if card["proposal"] is not None:
+        audit.note(request, proposal=Proposal.model_validate(card["proposal"]))
+    if card["reply"] is not None:
+        return JSONResponse({"thread_id": thread_id, "kind": card["kind"], "reply": card["reply"], "card": None},
                             status_code=code)
-    audit.note(request, proposal=Proposal.model_validate(card["proposal"]))
     return JSONResponse({"thread_id": thread_id, "kind": card["kind"],
                          "card": render(thread_id, card, request.app.state.settings.users,
                                         request.app.state.store.all())}, status_code=code)
@@ -383,13 +386,13 @@ def me(request: Request, claims: dict = Depends(current_claims)):
 @router.get("/conversation")
 def conversation(request: Request, claims: dict = Depends(current_claims)):
     """The caller's threads, oldest first: [{thread_id, kind, text, reply, card}], text being what the user sent, reply
-    the answer to a kind "other" message (else null) and card cards.render of the thread's current state (null for
-    kind "other")."""
+    the answer to a thread that ended without a card (else null) and card cards.render of the thread's current state
+    (null when there is a reply)."""
     tm, users, issues = request.app.state.tm, request.app.state.settings.users, request.app.state.store.all()
     entries = []
     for c in reversed(request.app.state.index.mine(claims["sub"])):
         card = tm.card(c["thread_id"])
-        rendered = None if c["kind"] == "other" else render(c["thread_id"], card, users, issues)
+        rendered = None if card["reply"] is not None else render(c["thread_id"], card, users, issues)
         entries.append({**c, "text": card["text"], "reply": card["reply"], "card": rendered})
     return entries
 

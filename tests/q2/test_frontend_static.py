@@ -147,12 +147,39 @@ def test_blocked_groups_show_only_label_tag_and_sentences_never_the_reason(page)
 def test_submit_is_disabled_while_an_enabled_create_line_has_a_blank_title_or_no_assignee(page):
     script = "".join(page.scripts)
 
-    assert "submit.disabled = n === 0 || incomplete(box);" in script
+    assert "submit.disabled = n === 0 || incomplete(box) || unchanged(box);" in script
     assert ('row.dataset.action === "create" && (row.querySelector(\'[data-field="title"]\').value.trim() === ""'
             ' || row.querySelector(\'[data-field="assignee"]\').value === "")') in script
     assert 'title.addEventListener("input", () => updateCount(box));' in script
     assert 'who.addEventListener("change", () => updateCount(box));' in script
     assert '"data-action":item.action' in script
+
+
+def test_a_request_card_submits_only_once_a_line_differs_from_its_before_values(page):
+    script = "".join(page.scripts)
+
+    assert 'if (box.dataset.template !== "issue-update") return false;' in script
+    for field in ("title", "assignee", "status"):
+        assert f'"data-before-{field}"' in script
+    assert 'st.addEventListener("change", () => updateCount(box));' in script
+    assert "updateCount(box);" in re.search(r"function repoint\([^)]*\)\{.*?\n\}", script, re.S).group(0)
+
+
+def test_the_field_to_pick_starts_on_an_empty_please_choose_option_that_cannot_be_sent(page):
+    script = "".join(page.scripts)
+
+    assert 'if (item.pick === "status") st.append(el("option",{value:""},"請選擇"));' in script
+    assert 'st.value = item.pick === "status" ? "" : item.status.value;' in script
+    assert 'item.assignee.value === null || item.pick === "assignee"' in script
+    assert 'title.classList.toggle("pick", item.pick === "title");' in script
+    assert "row.querySelector('select.pick option[value=\"\"]:checked') !== null" in script
+
+
+def test_a_reply_without_a_card_is_shown_as_a_message(page):
+    script = "".join(page.scripts)
+
+    assert 'if (entry.card === null) { $("thread").append(botMsg(entry.reply)); return; }' in script
+    assert 'entry.kind === "other"' not in script
 
 
 def test_similarity_is_shown_only_for_a_similar_match_not_for_a_picked_issue(page):

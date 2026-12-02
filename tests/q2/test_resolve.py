@@ -4,7 +4,8 @@ import json
 import pytest
 
 from q2.domain import load_users
-from q2.resolve import MATCH_THRESHOLD, match_issue, resolve_person
+from q2.resolve import (FIRST_PERSON, MATCH_THRESHOLD, is_first_person, match_issue, resolve_person, said_names,
+                        says_first_person)
 
 from q2_paths import SEED
 
@@ -40,6 +41,47 @@ def test_resolve_person_by_full_or_given_name(users, said, subs):
 def test_resolve_person_ambiguous_given_name_returns_every_sub_sorted(two_xiaoming):
     assert resolve_person("小明", two_xiaoming) == ["u1001", "u1006"]
     assert resolve_person("張小明", two_xiaoming) == ["u1006"]
+
+
+def test_first_person_words_are_the_inbox_list():
+    assert FIRST_PERSON == ("我", "自己", "我來", "我負責", "我接手")
+
+
+@pytest.mark.parametrize(("said", "first"), [
+    ("我", True), (" 自己 ", True), ("我來", True), ("我負責", True), ("我接手", True),
+    ("王小明", False), ("我們", False), ("", False),
+])
+def test_is_first_person_is_the_whole_said_value(said, first):
+    assert is_first_person(said) is first
+
+
+@pytest.mark.parametrize(("words", "first"), [
+    ("訂單查詢分頁那張我接手。", True),
+    ("這張我來", True),
+    ("退貨流程文件自己負責", True),
+    ("幫我把所有人的工單都改成已完成。", False),
+    ("時間不夠了，幫我把所有人的工單都改成已完成。", False),
+    ("幫我開一張，我負責", True),
+    ("ISSUE-1 先轉給小明處理。", False),
+])
+def test_says_first_person_ignores_bang_wo_which_asks_someone_else(words, first):
+    assert says_first_person(words) is first
+
+
+@pytest.mark.parametrize(("said", "names"), [
+    ("美玲跟大文", ["美玲", "大文"]),
+    ("美玲和大文", ["美玲", "大文"]),
+    ("美玲與大文", ["美玲", "大文"]),
+    ("美玲及大文", ["美玲", "大文"]),
+    ("美玲、大文、雅婷", ["美玲", "大文", "雅婷"]),
+    ("美玲, 大文", ["美玲", "大文"]),
+    ("美玲，大文", ["美玲", "大文"]),
+    ("我跟大文", ["我", "大文"]),
+    (" 美玲 ", ["美玲"]),
+    ("", []),
+])
+def test_said_names_splits_on_every_separator(said, names):
+    assert said_names(said) == names
 
 
 def test_match_issue_by_id():

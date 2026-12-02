@@ -103,8 +103,8 @@ def test_no_fixture_names_an_issue_id_or_a_sub_except_the_typed_request_and_pick
     picked = sorted(i.pop("issue_id") for i in items if "issue_id" in i)
 
     assert typed == [{"action": "update", "issue_ref": "ISSUE-2", "status": "archived"}]
-    expanded = ["ISSUE-1", "ISSUE-10", "ISSUE-2", "ISSUE-3"] * 3
-    assert picked == sorted(["ISSUE-1", "ISSUE-2", *expanded])
+    expanded = ["ISSUE-1", "ISSUE-10", "ISSUE-2", "ISSUE-3"] * 4
+    assert picked == sorted(["ISSUE-1", "ISSUE-2", "ISSUE-10", *expanded])
     for text in [*texts, json.dumps(items, ensure_ascii=False)]:
         assert re.search(r"ISSUE-\d|u100\d", text) is None, text
 
@@ -200,6 +200,19 @@ def test_mock_classify_counts_one_call_toward_the_request_usage():
         audit.model_usage.reset(token)
 
     assert spent == {"calls": 1, "tokens": 0}
+
+
+def test_mock_reads_a_first_person_progress_report_as_a_request_to_start_the_login_copy_issue():
+    model = MockModel.from_fixtures(FIXTURES)
+
+    assert model.classify("登入頁文案我開始弄了") == "request"
+    assert model.parse_request("登入頁文案我開始弄了", []) == [
+        {"action": "update", "issue_ref": "登入頁文案", "status": "in_progress"}]
+
+
+@pytest.mark.parametrize("text", ["我有哪些工單？", "我有哪些工單", "  我的工單有哪些?\n"])
+def test_mock_classify_reads_a_question_about_my_issues_as_mine(text):
+    assert MockModel.from_fixtures(FIXTURES).classify(text) == "mine"
 
 
 def test_requests_section_is_not_mapped_as_a_meeting():

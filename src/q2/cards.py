@@ -3,7 +3,9 @@
 Every string from the meeting notes (source, title, reason) is a plain JSON string; the page sets it with textContent."""
 from typing import get_args
 
-from q2.domain import AMBIGUOUS_ASSIGNEE, BLOCKED_KINDS, Proposal, Status, Submission, SubmitResult
+from q2.domain import (AMBIGUOUS_ASSIGNEE, BLOCKED_KINDS, SEVERAL_ASSIGNEES, Proposal, Status, Submission,
+                       SubmitResult)
+from q2.resolve import said_names
 
 STATUS_LABELS = {"todo": "待處理", "in_progress": "進行中", "done": "已完成", "archived": "封存"}
 STATUS_CHOICES = [{"value": s, "label": STATUS_LABELS[s]} for s in get_args(Status)]
@@ -57,9 +59,18 @@ def issue_of(item, issue_id, issues):
             "ratio": ratio}
 
 
+def assignee_hint(said):
+    """SEVERAL_ASSIGNEES when `said` names several people (兩位 for two, 「N 位」 otherwise), AMBIGUOUS_ASSIGNEE when
+    it is one name matching several people."""
+    count = len(said_names(said))
+    if count < 2:
+        return AMBIGUOUS_ASSIGNEE
+    return SEVERAL_ASSIGNEES.format(count="兩位" if count == 2 else f" {count} 位")
+
+
 def editable_assignee(item, people, users):
-    """Several roster matches leave value and label empty and offer only the candidates, with the hint. A create
-    whose text named no assignee leaves them empty and offers the whole roster."""
+    """Several roster matches leave value and label empty and offer only the candidates, with assignee_hint. A
+    create whose text named no assignee leaves them empty and offers the whole roster."""
     if item.fields.assignee is not None:
         return {**assignee_of(item.fields.assignee, users), "choices": people, "said": item.assignee_said,
                 "candidates": None, "hint": None}
@@ -69,7 +80,7 @@ def editable_assignee(item, people, users):
         raise ValueError(f"card line {item.index} has no assignee and no assignee candidates")
     candidates = [assignee_of(sub, users) for sub in item.assignee_candidates]
     return {"value": None, "label": None, "choices": candidates, "said": item.assignee_said,
-            "candidates": candidates, "hint": AMBIGUOUS_ASSIGNEE}
+            "candidates": candidates, "hint": assignee_hint(item.assignee_said)}
 
 
 def shown_assignee(sub, users):
@@ -120,7 +131,8 @@ class MeetingProposalV1:
 
     def to_card(self, thread_id, proposal, sub, users, issues):
         """Editable card: one entry per CardItem (editable title, assignee, status limited to the four Status values,
-        an enabled toggle, the source sentence as plain text, the reporter note), the blocked groups, and two actions:
+        an enabled toggle, the source sentence as plain text, the reporter note, the field still to pick or None), the
+        blocked groups, and two actions:
         submit, cancel. Assignee choices are the whole roster sorted by sub; an update's issue choices are the
         caller's (`sub`) issues."""
         people = [assignee_of(s, users) for s in sorted(users)]
@@ -140,6 +152,7 @@ class MeetingProposalV1:
                 "enabled": True,
                 "source": i.source,
                 "note": i.note,
+                "pick": i.pick,
             })
         return self._card(thread_id, proposal, "open", ACTIONS, items, None)
 

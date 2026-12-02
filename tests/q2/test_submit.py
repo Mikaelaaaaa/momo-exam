@@ -355,6 +355,21 @@ def test_untouched_issue_written_and_version_bumped(store, tools, users):
     assert store.get("ISSUE-2")["status"] == "in_progress"
 
 
+def test_update_submitted_with_its_before_values_writes_nothing_and_the_rest_is_written(store, tools, users):
+    current = Fields(title="購物車頁載入過慢", assignee="u1001", status="todo")
+    unchanged = CardItem(index=0, action="update", issue_id="ISSUE-2", version=1, before=current, fields=current,
+                         source="我要修改購物車頁狀態", pick="status")
+    proposal = Proposal(kind="request", items=[unchanged, create_item(1, "訂單匯出 CSV", "u1001")], blocked=[])
+
+    result = apply_submission(proposal, send_all(proposal), tools, users, THREAD)
+
+    got = by_index(result)
+    assert (got[0].outcome, got[0].issue_id, got[0].reason, got[0].fields) == (
+        "blocked", "ISSUE-2", "沒有要修改的內容", None)
+    assert got[1].outcome == "written"
+    assert store.get("ISSUE-2")["version"] == 1
+
+
 def test_issue_changed_after_card_is_not_written(store, tools, users):
     proposal = card(update_item(0, "ISSUE-2", "購物車頁載入過慢", "u1001", "in_progress"))
     store.update("ISSUE-2", {"status": "done"}, 1, "someone-else")

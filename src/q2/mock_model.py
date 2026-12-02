@@ -6,6 +6,7 @@ from q2 import audit
 from q2.domain import ModelOutputError
 
 REQUEST_PATTERN = re.compile(r"(ISSUE-\d+).*?(已?完成|已?撤回|已?封存|進行中|待處理)")
+MINE_PATTERN = re.compile(r"我(有哪些工單|的工單有哪些)[？?]?")
 STATUS_WORDS = {"完成": "done", "撤回": "archived", "封存": "archived", "進行中": "in_progress", "待處理": "todo"}
 
 
@@ -34,13 +35,16 @@ class MockModel:
         return cls(meetings, outputs)
 
     def classify(self, text):
-        """"meeting" for a fixture meeting, "request" for a scripted request or a REQUEST_PATTERN match, else "other"."""
+        """"meeting" for a fixture meeting, "request" for a scripted request or a REQUEST_PATTERN match, "mine" for
+        a MINE_PATTERN question, else "other"."""
         self.calls += 1
         audit.add_model_usage(1, 0)
         if text.strip() in self.meetings:
             return "meeting"
         if text.strip() in self.outputs["requests"] or REQUEST_PATTERN.search(text):
             return "request"
+        if MINE_PATTERN.fullmatch(text.strip()):
+            return "mine"
         return "other"
 
     def extract(self, text, issues):

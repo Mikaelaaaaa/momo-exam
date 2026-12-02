@@ -1,9 +1,14 @@
 """Server-side mapping of what a meeting said to the roster and the issue store: names to subs, wording to issues."""
 import difflib
+import re
 from operator import itemgetter
 from typing import NamedTuple
 
 MATCH_THRESHOLD = 0.8
+FIRST_PERSON = ("我", "自己", "我來", "我負責", "我接手")
+# 「幫我」 asks someone else to act for the speaker, so it never makes the speaker the one doing it.
+FOR_ME = "幫我"
+NAME_SEPARATORS = re.compile(r"[跟和與及、,，]")
 
 
 class Match(NamedTuple):
@@ -17,6 +22,36 @@ def resolve_person(said, users):
     `said` after strip(). `users` maps sub to {name, ...}."""
     said = said.strip()
     return sorted(sub for sub, user in users.items() if said in (user["name"], user["name"][1:]))
+
+
+def is_first_person(said):
+    """True when `said`, stripped, is one of FIRST_PERSON."""
+    return said.strip() in FIRST_PERSON
+
+
+def says_first_person(words):
+    """True when `words` contains a FIRST_PERSON word outside 「幫我」."""
+    rest = words.replace(FOR_ME, "")
+    return any(word in rest for word in FIRST_PERSON)
+
+
+def said_names(said):
+    """The names in an assignee `said` for several people (「美玲跟大文」), split on NAME_SEPARATORS and stripped,
+    blanks dropped; one name gives a one-element list."""
+    return [name.strip() for name in NAME_SEPARATORS.split(said) if name.strip()]
+
+
+def said_subs(said, me, users):
+    """The sorted subs an assignee `said` names: each of said_names is a FIRST_PERSON word, which is `me`, or a name
+    for resolve_person. [] when any name matches no one (or there is none). None when a name is first person and
+    `me` is None, since who that is is unknown."""
+    names = said_names(said)
+    if me is None and any(is_first_person(name) for name in names):
+        return None
+    matches = [[me] if is_first_person(name) else resolve_person(name, users) for name in names]
+    if not matches or [] in matches:
+        return []
+    return sorted({sub for subs in matches for sub in subs})
 
 
 def compact(text):

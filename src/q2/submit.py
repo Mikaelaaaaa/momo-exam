@@ -6,6 +6,7 @@ from q2.tools import PermissionDenied
 
 TITLE_MAX = 200
 CLAIMED = "這張卡已在送出中或已送出"
+NOTHING_CHANGED = "沒有要修改的內容"
 
 
 def all_blocked(lines, reason):
@@ -22,7 +23,8 @@ def apply_submission(proposal, submission, tools, users, thread_id):
     status is invalid, whose assignee is empty (請選負責人) or not a known user, or whose issue the caller may not
     update (這張工單不在你的範圍) is "blocked" with a reason. An update line may name another issue than the card's,
     one the user picked on the card: it is written at that issue's current version, the card's own issue at the
-    card's version. A version change is "blocked" with reason 工單已被修改. A store error is
+    card's version. An update of the card's own issue sent with exactly its before values is "blocked" with reason
+    沒有要修改的內容 and not written. A version change is "blocked" with reason 工單已被修改. A store error is
     "failed" with error_type. Each write uses the idempotency key f"{thread_id}:{index}", so a retry after a crash
     does not write a line twice; a key already used for different content is "blocked" with reason 已用不同內容寫入.
     The written values are exactly the submitted ones, and a written line reports the fields of the stored row.
@@ -74,6 +76,8 @@ def _apply_line(item, line, tools, users, idem_key):
     if line.assignee not in users:
         return _result(item.index, issue_id, "blocked", reason=f"assignee 不是已知的使用者：{line.assignee}")
     fields = Fields(title=line.title, assignee=line.assignee, status=line.status)
+    if item.action == "update" and issue_id == item.issue_id and fields == item.before:
+        return _result(item.index, issue_id, "blocked", reason=NOTHING_CHANGED)
     try:
         if item.action == "create":
             written = tools.create_issue(fields.model_dump(), idem_key)

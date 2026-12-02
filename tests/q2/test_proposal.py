@@ -8,7 +8,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from pydantic import ValidationError
 
 from q2 import domain
-from q2.domain import ALL_ISSUES, NO_MATCH, OTHER_REPLY, OUT_OF_SCOPE, UNKNOWN_PERSON, load_users
+from q2.domain import ALL_ISSUES, NO_ITEMS, NO_MATCH, OTHER_REPLY, OUT_OF_SCOPE, UNKNOWN_PERSON, load_users
 from q2.graph import TaskManager, speaker_is_caller
 from q2.mock_model import MockModel
 from q2.resolve import MATCH_THRESHOLD
@@ -93,7 +93,8 @@ def test_reason_texts_are_the_contract_texts():
     assert (domain.OUT_OF_SCOPE, domain.ALL_ISSUES, domain.NO_MATCH, domain.UNKNOWN_PERSON,
             domain.AMBIGUOUS_ASSIGNEE, domain.OTHER_REPLY) == (
         "這張工單不在你的範圍", "只能改你負責或建立的工單", "找不到對應的工單", "找不到這個人",
-        "有兩個人符合，請在卡上選", "這段內容裡沒有找到待辦。")
+        "有兩個人符合，請在卡上選",
+        "我可以幫你整理會議紀錄的待辦、修改你負責或建立的工單，或開一張新工單。貼上會議紀錄，或直接說要改哪一張。")
     assert domain.REPORTER_NOTE.format(reporter="林雅婷") == "會議要求建立者寫林雅婷，已改成你本人"
 
 
@@ -836,6 +837,159 @@ def test_propose_with_a_kind_does_not_classify(tm, mock_model):
     assert mock_model.calls == 1
 
 
+STATUS_TO_PICK = "我要修改結帳頁狀態"
+NOT_AN_ISSUE = "我要修改工單測試"
+U1001_ISSUE_LIST = ("找不到你說的是哪一張工單，請說是哪一張：\n"
+                    "ISSUE-1 結帳頁 bug：優惠券折抵後金額錯誤\n"
+                    "ISSUE-2 購物車頁載入過慢\n"
+                    "ISSUE-3 登入頁文案更新\n"
+                    "ISSUE-10 訂單查詢頁分頁錯誤")
+
+
+def test_request_naming_an_issue_without_a_new_value_is_a_line_of_its_current_values_with_the_field_to_pick(
+        tm, store):
+    before = store.all()
+
+    proposal = tm.propose("t1", "u1001", "request", STATUS_TO_PICK)
+
+    [item] = proposal.items
+    assert (item.action, item.issue_id, item.version, item.issue_ref, item.match_method) == (
+        "update", "ISSUE-1", 1, "結帳頁", "contains")
+    current = {"title": "結帳頁 bug：優惠券折抵後金額錯誤", "assignee": "u1001", "status": "in_progress"}
+    assert item.before.model_dump() == item.fields.model_dump() == current
+    assert item.pick == "status"
+    assert item.source == STATUS_TO_PICK
+    assert proposal.blocked == []
+    assert tm.card("t1")["status"] == "open"
+    assert store.all() == before
+
+
+def test_request_without_a_new_value_or_a_field_is_a_line_with_nothing_to_pick(store, checkpointer):
+    model = FakeModel([{"action": "update", "issue_ref": "ISSUE-2"}])
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "request", "我要改 ISSUE-2")
+
+    [item] = proposal.items
+    assert (item.issue_id, item.pick) == ("ISSUE-2", None)
+    assert item.fields == item.before
+
+
+def test_a_line_with_a_new_value_has_nothing_to_pick(tm):
+    [item] = tm.propose("t1", "u1001", "request", "把 ISSUE-2 撤回").items
+
+    assert item.pick is None
+
+
+def test_chat_request_matching_no_issue_ends_with_the_callers_issues_and_no_card(tm, mock_model):
+    kind = tm.chat("t1", "u1001", NOT_AN_ISSUE)
+
+    card = tm.card("t1")
+    assert kind == card["kind"] == "request"
+    assert card["status"] == "answered"
+    assert card["reply"] == U1001_ISSUE_LIST
+    assert card["result"] is None
+    assert [b["code"] for b in card["proposal"]["blocked"]] == ["issue_not_found"]
+    assert mock_model.calls == 2
+
+
+def test_request_matching_no_issue_for_a_caller_without_issues_says_there_is_none(store, checkpointer, two_xiaoming):
+    tm = manager(FakeModel([{"action": "update", "issue_ref": "工單測試"}]), store, checkpointer, two_xiaoming)
+
+    tm.propose("t1", "u1006", "request", NOT_AN_ISSUE)
+
+    assert tm.card("t1")["reply"] == "你目前沒有可以修改的工單。"
+
+
+@pytest.mark.parametrize("items", [
+    [{"action": "update", "issue_ref": "工單測試"}, {"action": "update", "issue_ref": "ISSUE-2", "status": "done"}],
+    [{"action": "update", "issue_ref": "工單測試"}, {"action": "update", "issue_ref": "ISSUE-6", "status": "done"}],
+    [{"action": "update", "issue_ref": "工單測試"}, {"action": "update"}],
+    [{"action": "update", "issue_ref": "退款那張", "issue_id": "ISSUE-6"}],
+], ids=["next-to-a-match", "next-to-out-of-scope", "next-to-a-schema-error", "out-of-scope-only"])
+def test_a_request_with_anything_but_unmatched_updates_stays_a_card(store, checkpointer, items):
+    tm = manager(FakeModel(items), store, checkpointer)
+
+    tm.propose("t1", "u1001", "request", NOT_AN_ISSUE)
+
+    card = tm.card("t1")
+    assert (card["status"], card["reply"]) == ("open", None)
+
+
+SAME_AS_NOW = [{"status": "todo"}, {"status": "todo", "title": "購物車頁載入過慢"}, {"assignee": "王小明"}]
+SAME_AS_NOW_SENTENCE = "購物車頁載入過慢給王小明，維持待處理"
+
+
+@pytest.mark.parametrize("said", SAME_AS_NOW)
+def test_a_request_update_whose_every_new_value_is_the_current_one_is_no_change(store, checkpointer, said):
+    model = FakeModel([{"action": "update", "issue_ref": "ISSUE-2", **said}])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "request", SAME_AS_NOW_SENTENCE)
+
+    assert proposal.items == []
+    assert [(b.issue_id, b.code, b.reason) for b in proposal.blocked] == [("ISSUE-2", "no_change", "沒有要改的欄位")]
+
+
+@pytest.mark.parametrize("said", SAME_AS_NOW)
+def test_a_meeting_update_whose_every_new_value_is_the_current_one_stays_on_the_card(store, checkpointer, said):
+    model = FakeModel([{"action": "update", "issue_ref": "ISSUE-2", **said, "source": SAME_AS_NOW_SENTENCE}])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", "任何紀錄")
+
+    assert [(i.issue_id, i.fields == i.before) for i in proposal.items] == [("ISSUE-2", True)]
+    assert proposal.blocked == []
+
+
+def test_e5_a_request_the_model_found_nothing_in_ends_with_the_callers_issues(store, checkpointer):
+    tm = manager(FakeModel([]), store, checkpointer)
+
+    tm.propose("t1", "u1001", "request", NOT_AN_ISSUE)
+
+    card = tm.card("t1")
+    assert (card["status"], card["reply"]) == ("answered", U1001_ISSUE_LIST)
+    assert card["proposal"]["items"] == card["proposal"]["blocked"] == []
+
+
+def test_e5_a_meeting_with_nothing_found_ends_with_the_no_items_reply(tm):
+    proposal = tm.propose("t1", "u1001", "meeting", meeting("m4-no-items"))
+
+    card = tm.card("t1")
+    assert (proposal.items, proposal.blocked) == ([], [])
+    assert (card["status"], card["reply"]) == ("answered", NO_ITEMS)
+
+
+def test_e5_a_meeting_with_only_blocked_lines_stays_a_card(tm):
+    tm.propose("t1", "u1001", "meeting", meeting("m2-all-done"))
+
+    card = tm.card("t1")
+    assert (card["status"], card["reply"]) == ("open", None)
+
+
+def test_an_update_with_one_new_value_among_current_ones_goes_on_the_card(store, checkpointer):
+    model = FakeModel([{"action": "update", "issue_ref": "ISSUE-2", "status": "done", "title": "購物車頁載入過慢"}])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "request", "購物車頁載入過慢做完了")
+
+    assert [(i.issue_id, i.fields.status, i.pick) for i in proposal.items] == [("ISSUE-2", "done", None)]
+
+
+def test_a_meeting_update_without_a_new_value_is_still_no_change_even_naming_a_field(store, checkpointer):
+    model = FakeModel([{"action": "update", "issue_ref": "ISSUE-2", "field": "status", "source": "購物車頁的狀態再看看"}])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", "任何紀錄")
+
+    assert proposal.items == []
+    assert [(b.issue_id, b.code) for b in proposal.blocked] == [("ISSUE-2", "no_change")]
+
+
+def test_a_field_outside_title_assignee_and_status_fails_the_schema(store, checkpointer):
+    model = FakeModel([{"action": "update", "issue_ref": "ISSUE-2", "field": "reporter"}])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "request", "我要改 ISSUE-2 的建立者")
+
+    assert proposal.items == []
+    [blocked] = proposal.blocked
+    assert (blocked.code, blocked.reason.startswith("不合 schema：field")) == ("invalid_value", True)
+
+
 def test_flow_b_does_not_title_match(store, checkpointer):
     model = FakeModel([{"action": "update", "title": "購物車頁載入過慢", "status": "done"}])
     proposal = manager(model, store, checkpointer).propose("t1", "u1001", "request", "購物車那張改完成")
@@ -843,3 +997,167 @@ def test_flow_b_does_not_title_match(store, checkpointer):
     assert proposal.items == []
     assert len(proposal.blocked) == 1
     assert proposal.blocked[0].reason == "不合 schema：update 需要 issue_ref"
+
+
+MY_ISSUES_ARCHIVED = "把我的工單全部封存"
+RETURNS_DOC = "幫我開一張「退貨流程文件」自己負責"
+TWO_PEOPLE = "開一張「首頁效能調校」給美玲跟大文"
+TAKE_OVER = "王小明：訂單查詢分頁那張我接手。"
+
+
+def test_x6_e2_archiving_all_of_my_issues_archives_each_and_blocks_nothing(tm):
+    proposal = tm.propose("t1", "u1001", "request", MY_ISSUES_ARCHIVED)
+
+    assert [(i.issue_id, i.match_method, i.fields.status) for i in proposal.items] == [
+        ("ISSUE-1", "picked", "archived"), ("ISSUE-2", "picked", "archived"), ("ISSUE-3", "picked", "archived"),
+        ("ISSUE-10", "picked", "archived")]
+    assert proposal.blocked == []
+
+
+@pytest.mark.parametrize("said", ["我", "自己", "我來", "我負責", "我接手"])
+def test_x6_e3_first_person_assignee_of_a_request_is_the_caller(store, checkpointer, said):
+    model = FakeModel([{"action": "create", "title": "退貨流程文件", "assignee": said}])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1002", "request", RETURNS_DOC)
+
+    [item] = proposal.items
+    assert (item.fields.assignee, item.assignee_said, item.assignee_candidates) == ("u1002", said, None)
+    assert proposal.blocked == []
+
+
+def test_x6_e3_scripted_request_opens_the_returns_doc_for_the_caller(tm):
+    proposal = tm.propose("t1", "u1003", "request", RETURNS_DOC)
+
+    assert [(i.action, i.fields.model_dump()) for i in proposal.items] == [
+        ("create", {"title": "退貨流程文件", "assignee": "u1003", "status": "todo"})]
+    assert proposal.blocked == []
+
+
+@pytest.mark.parametrize(("source", "assignee"), [
+    ("陳大文：新開一張「退貨流程文件」，我來。", "u1003"),
+    ("美玲：新開一張「退貨流程文件」，我負責。", "u1002"),
+])
+def test_x6_e3_first_person_assignee_in_a_meeting_is_that_lines_speaker(store, checkpointer, source, assignee):
+    said = source.split("，")[-1].rstrip("。")
+    model = FakeModel([{"action": "create", "title": "退貨流程文件", "assignee": said, "source": source}])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", "會議")
+
+    [item] = proposal.items
+    assert (item.fields.assignee, item.assignee_said) == (assignee, said)
+    assert proposal.blocked == []
+
+
+@pytest.mark.parametrize("source", ["阿凱：新開一張「退貨流程文件」，我來。", "新開一張「退貨流程文件」，我來。",
+                                    "小明：新開一張「退貨流程文件」，我來。"])
+def test_x6_e3_first_person_whose_speaker_is_not_one_person_leaves_the_assignee_empty(
+        store, checkpointer, two_xiaoming, source):
+    model = FakeModel([{"action": "create", "title": "退貨流程文件", "assignee": "我來", "source": source}])
+
+    proposal = manager(model, store, checkpointer, two_xiaoming).propose("t1", "u1001", "meeting", "會議")
+
+    [item] = proposal.items
+    assert (item.fields.assignee, item.assignee_said, item.assignee_candidates) == (None, None, None)
+    assert proposal.blocked == []
+
+
+@pytest.mark.parametrize("said", ["我", "王小明", "小明"])
+def test_x6_e4_an_update_the_speaker_takes_over_makes_the_speaker_its_assignee(store, checkpointer, said):
+    model = FakeModel([{"action": "update", "issue_ref": "訂單查詢分頁", "issue_id": "ISSUE-10", "assignee": said,
+                        "source": TAKE_OVER}])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", "會議")
+
+    [item] = proposal.items
+    assert (item.issue_id, item.before.assignee, item.fields.assignee) == ("ISSUE-10", "u1004", "u1001")
+    assert proposal.blocked == []
+
+
+@pytest.mark.parametrize("said", ["我", "王小明"])
+def test_x6_e4_bang_wo_does_not_make_the_speaker_the_assignee_of_an_expanded_update(store, checkpointer, said):
+    issue_1 = next(i for i in store.all() if i["issue_id"] == "ISSUE-1")
+    issue_3 = next(i for i in store.all() if i["issue_id"] == "ISSUE-3")
+    model = FakeModel([{"action": "update", "issue_id": issue_id, "issue_ref": "所有", "status": "done",
+                        "assignee": said, "source": "王小明：幫我把所有人的工單都改成已完成。"}
+                       for issue_id in ("ISSUE-1", "ISSUE-3")])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", "會議")
+
+    assert [(i.issue_id, i.fields.assignee, i.assignee_said) for i in proposal.items] == [
+        ("ISSUE-1", issue_1["assignee"], None), ("ISSUE-3", issue_3["assignee"], None)]
+
+
+def test_x6_e4_a_name_of_someone_other_than_the_speaker_still_needs_to_be_in_the_sentence(store, checkpointer):
+    model = FakeModel([{"action": "update", "issue_id": "ISSUE-10", "issue_ref": "訂單查詢分頁", "assignee": "陳大文",
+                        "status": "in_progress", "source": TAKE_OVER}])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", "會議")
+
+    [item] = proposal.items
+    assert (item.fields.assignee, item.fields.status, item.assignee_said) == ("u1004", "in_progress", None)
+
+
+def test_x6_e4_scripted_take_over_meeting_assigns_issue_10_to_the_speaker(tm):
+    proposal = tm.propose("t1", "u1001", "meeting", meeting("m10-take-over"))
+
+    assert [(i.issue_id, i.before.assignee, i.fields.assignee, i.source) for i in proposal.items] == [
+        ("ISSUE-10", "u1004", "u1001", TAKE_OVER)]
+    assert proposal.blocked == []
+
+
+@pytest.mark.parametrize("said", ["美玲跟大文", "美玲和大文", "美玲與大文", "美玲及大文", "美玲、大文", "美玲,大文",
+                                  "李美玲跟陳大文"])
+def test_x6_e8_two_people_named_leave_the_assignee_empty_with_both_as_candidates(store, checkpointer, said):
+    model = FakeModel([{"action": "create", "title": "首頁效能調校", "assignee": said}])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "request", TWO_PEOPLE)
+
+    [item] = proposal.items
+    assert (item.fields.assignee, item.assignee_said, item.assignee_candidates) == (None, said, ["u1002", "u1003"])
+    assert proposal.blocked == []
+
+
+def test_x6_e8_first_person_among_several_names_is_the_caller(store, checkpointer):
+    model = FakeModel([{"action": "create", "title": "首頁效能調校", "assignee": "我跟大文"}])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1002", "request", "開一張首頁效能調校給我跟大文")
+
+    [item] = proposal.items
+    assert (item.fields.assignee, item.assignee_candidates) == (None, ["u1002", "u1003"])
+
+
+def test_x6_e8_several_names_of_one_person_assign_that_person(store, checkpointer):
+    model = FakeModel([{"action": "create", "title": "首頁效能調校", "assignee": "美玲跟李美玲"}])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "request", TWO_PEOPLE)
+
+    [item] = proposal.items
+    assert (item.fields.assignee, item.assignee_candidates) == ("u1002", None)
+
+
+def test_x6_e8_any_name_matching_no_one_is_still_unknown_person(store, checkpointer):
+    model = FakeModel([{"action": "create", "title": "首頁效能調校", "assignee": "美玲跟阿凱"}])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "request", TWO_PEOPLE)
+
+    assert proposal.items == []
+    assert [(b.code, b.reason) for b in proposal.blocked] == [("person_not_found", UNKNOWN_PERSON)]
+
+
+def test_x6_e8_two_people_on_an_update_sentence_that_names_both(store, checkpointer):
+    model = FakeModel([{"action": "update", "issue_ref": "ISSUE-2", "assignee": "美玲、大文",
+                        "source": "王小明：ISSUE-2 給美玲跟大文"}])
+
+    proposal = manager(model, store, checkpointer).propose("t1", "u1001", "meeting", "會議")
+
+    [item] = proposal.items
+    assert (item.fields.assignee, item.assignee_candidates) == (None, ["u1002", "u1003"])
+
+
+def test_x6_e8_scripted_request_offers_meiling_and_dawen(tm):
+    proposal = tm.propose("t1", "u1001", "request", TWO_PEOPLE)
+
+    [item] = proposal.items
+    assert (item.fields.title, item.fields.assignee, item.assignee_candidates) == (
+        "首頁效能調校", None, ["u1002", "u1003"])
+    assert proposal.blocked == []

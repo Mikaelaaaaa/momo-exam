@@ -31,7 +31,8 @@ FLOW_B_CREATE_TEXT = "幫我開一張新單：結帳頁加上發票載具欄位"
 OUT_OF_SCOPE = "這張工單不在你的範圍"
 ALL_ISSUES = "只能改你負責或建立的工單"
 UNKNOWN_PERSON = "找不到這個人"
-OTHER_REPLY = "這段內容裡沒有找到待辦。"
+OTHER_REPLY = "我可以幫你整理會議紀錄的待辦、修改你負責或建立的工單，或開一張新工單。貼上會議紀錄，或直接說要改哪一張。"
+NO_ITEMS = "這段內容裡沒有找到待辦。"
 MAX_CHAT_CHARS = 20000
 M1_COUPON = "王小明：優惠券折抵算錯那張修好了，可以結了。"
 M1_CART = "王小明：購物車那個載入很慢的，這週開始做。"
@@ -43,6 +44,13 @@ M6_LINE = "王小明：新開一張「商品頁加上分享按鈕」，給阿美
 INVOICE_TITLE = "結帳頁加上發票載具欄位"
 INVOICE_REQUEST = "把發票載具那張改成進行中"
 CART_WITHDRAW = "購物車頁載入過慢那張先撤掉"
+STATUS_TO_PICK = "我要修改結帳頁狀態"
+NOT_AN_ISSUE = "我要修改工單測試"
+U1001_ISSUE_LIST = ("找不到你說的是哪一張工單，請說是哪一張：\n"
+                    "ISSUE-1 結帳頁 bug：優惠券折抵後金額錯誤\n"
+                    "ISSUE-2 購物車頁載入過慢\n"
+                    "ISSUE-3 登入頁文案更新\n"
+                    "ISSUE-10 訂單查詢頁分頁錯誤")
 
 
 def free_port():
@@ -807,7 +815,8 @@ def test_e3_the_same_meeting_uploaded_again_returns_the_same_card_without_a_mode
     assert [e["model_calls"] for e in entries] == [2, 0]
 
 
-def test_e3_the_same_request_said_twice_opens_two_cards(server):
+def test_e3_the_same_request_said_twice_opens_two_cards(fresh_server):
+    server = fresh_server
     me = login(server, "u1001")
 
     responses = [chat(server, me, CART_WITHDRAW), chat(server, me, CART_WITHDRAW)]
@@ -833,6 +842,75 @@ def test_a1_real_wording_of_the_coupon_issue_is_marked_done_on_issue_1(fresh_ser
     result = submit(fresh_server, me, r.json()["thread_id"], card_lines(card))
     assert [x["outcome"] for x in result["results"]] == ["written"]
     assert my_issues(fresh_server, me)["ISSUE-1"]["status"] == "done"
+
+
+def test_x4_asking_to_change_a_status_without_a_value_then_choosing_one_updates_the_issue(fresh_server):
+    me = login(fresh_server, "u1001")
+    before = all_issues(fresh_server)
+
+    r = chat(fresh_server, me, STATUS_TO_PICK)
+
+    assert r.status_code == 201, r.text
+    card = r.json()["card"]
+    assert card["items"][0]["pick"] == "status"
+    [line] = card_lines(card)
+    assert (line["issue_id"], line["status"]) == ("ISSUE-1", "in_progress")
+    assert all_issues(fresh_server) == before
+    result = submit(fresh_server, me, r.json()["thread_id"], [{**line, "status": "done"}])
+    assert [x["outcome"] for x in result["results"]] == ["written"]
+    after = all_issues(fresh_server)
+    assert (after["ISSUE-1"]["status"], after["ISSUE-1"]["version"]) == ("done", 2)
+    assert {i: after[i] for i in before if i != "ISSUE-1"} == {i: before[i] for i in before if i != "ISSUE-1"}
+
+
+def test_x4_the_card_submitted_unchanged_writes_nothing(fresh_server):
+    me = login(fresh_server, "u1001")
+    before = all_issues(fresh_server)
+    r = chat(fresh_server, me, STATUS_TO_PICK)
+
+    result = submit(fresh_server, me, r.json()["thread_id"], card_lines(r.json()["card"]))
+
+    assert [(x["outcome"], x["reason"]) for x in result["results"]] == [("blocked", "沒有要修改的內容")]
+    assert all_issues(fresh_server) == before
+
+
+def test_x4_asking_to_change_an_issue_that_matches_nothing_lists_the_callers_issues_and_makes_no_card(fresh_server):
+    me = login(fresh_server, "u1001")
+    before = all_issues(fresh_server)
+
+    r = chat(fresh_server, me, NOT_AN_ISSUE)
+
+    assert r.status_code == 201, r.text
+    assert r.json() == {"thread_id": r.json()["thread_id"], "kind": "request", "reply": U1001_ISSUE_LIST,
+                        "card": None}
+    listed = httpx.get(f"{fresh_server}/conversation", headers=me).json()
+    assert [(t["kind"], t["text"], t["reply"], t["card"]) for t in listed] == [
+        ("request", NOT_AN_ISSUE, U1001_ISSUE_LIST, None)]
+    assert httpx.get(f"{fresh_server}/cards/{r.json()['thread_id']}/card", headers=me).status_code == 404
+    assert all_issues(fresh_server) == before
+
+
+def test_e5_a_request_the_model_found_nothing_in_lists_the_callers_issues_and_makes_no_card(fresh_server):
+    me = login(fresh_server, "u1001")
+
+    r = chat(fresh_server, me, "我要修改那張單")
+
+    assert r.status_code == 201, r.text
+    assert r.json() == {"thread_id": r.json()["thread_id"], "kind": "request", "reply": U1001_ISSUE_LIST,
+                        "card": None}
+    assert httpx.get(f"{fresh_server}/cards/{r.json()['thread_id']}/card", headers=me).status_code == 404
+
+
+def test_e5_a_meeting_with_nothing_found_gets_the_no_items_reply_and_makes_no_card(fresh_server):
+    me = login(fresh_server, "u1001")
+
+    r = upload(fresh_server, me, "m4-no-items", "閒聊.md")
+
+    assert r.status_code == 201, r.text
+    assert r.json() == {"thread_id": r.json()["thread_id"], "kind": "meeting", "reply": NO_ITEMS, "card": None}
+    listed = httpx.get(f"{fresh_server}/conversation", headers=me).json()
+    assert [(t["kind"], t["reply"], t["card"]) for t in listed] == [("meeting", NO_ITEMS, None)]
+    assert httpx.get(f"{fresh_server}/cards/{r.json()['thread_id']}/card", headers=me).status_code == 404
 
 
 def test_a2_real_wording_of_the_cart_request_withdraws_issue_2(fresh_server):
@@ -932,3 +1010,113 @@ def test_u1_chat_body_of_exactly_256_kb_is_served(server):
 
     assert r.status_code == 201, r.text
     assert r.json()["kind"] == "other"
+
+
+def test_x5_saying_i_started_on_the_login_copy_is_a_card_moving_issue_3_to_in_progress(fresh_server):
+    me = login(fresh_server, "u1001")
+
+    r = chat(fresh_server, me, "登入頁文案我開始弄了")
+
+    assert r.status_code == 201, r.text
+    assert r.json()["kind"] == "request"
+    card = r.json()["card"]
+    assert [(i["issue"]["id"], i["status"]["value"]) for i in card["items"]] == [("ISSUE-3", "in_progress")]
+    result = submit(fresh_server, me, r.json()["thread_id"], card_lines(card))
+    assert [x["outcome"] for x in result["results"]] == ["written"]
+    assert my_issues(fresh_server, me)["ISSUE-3"]["status"] == "in_progress"
+
+
+def test_x5_asking_which_issues_are_mine_lists_them_with_one_model_call_and_no_card(fresh_service):
+    server = fresh_service["base"]
+    me = login(server, "u1001")
+
+    r = chat(server, me, "我有哪些工單？")
+
+    assert r.status_code == 201, r.text
+    assert r.json() == {"thread_id": r.json()["thread_id"], "kind": "mine", "card": None, "reply": (
+        "你目前的工單：\n"
+        "ISSUE-1 結帳頁 bug：優惠券折抵後金額錯誤（進行中）\n"
+        "ISSUE-2 購物車頁載入過慢（待處理）\n"
+        "ISSUE-3 登入頁文案更新（待處理）\n"
+        "ISSUE-10 訂單查詢頁分頁錯誤（待處理）")}
+    [entry] = chat_audit(fresh_service["log"], r.json()["thread_id"], 1)
+    assert (entry["kind"], entry["model_calls"]) == ("mine", 1)
+    listed = httpx.get(f"{server}/conversation", headers=me).json()
+    assert [(t["kind"], t["reply"], t["card"]) for t in listed] == [("mine", r.json()["reply"], None)]
+    assert httpx.get(f"{server}/cards/{r.json()['thread_id']}/card", headers=me).status_code == 404
+
+
+def test_x5_small_talk_says_what_the_assistant_can_do(server):
+    r = chat(server, login(server, "u1003"), "謝謝你喔")
+
+    assert r.status_code == 201, r.text
+    assert (r.json()["kind"], r.json()["reply"], r.json()["card"]) == ("other", OTHER_REPLY, None)
+
+
+def test_x6_e2_archiving_all_of_my_issues_archives_four_and_shows_no_blocked_group(fresh_server):
+    me = login(fresh_server, "u1001")
+    before = all_issues(fresh_server)
+
+    r = chat(fresh_server, me, "把我的工單全部封存")
+
+    assert r.status_code == 201, r.text
+    card = r.json()["card"]
+    assert card["blocked_groups"] == []
+    assert [(i["issue"]["id"], i["status"]["value"]) for i in card["items"]] == [
+        ("ISSUE-1", "archived"), ("ISSUE-2", "archived"), ("ISSUE-3", "archived"), ("ISSUE-10", "archived")]
+    result = submit(fresh_server, me, r.json()["thread_id"], card_lines(card))
+    assert [x["outcome"] for x in result["results"]] == ["written"] * 4
+    after = all_issues(fresh_server)
+    assert [after[i]["status"] for i in ("ISSUE-1", "ISSUE-2", "ISSUE-3", "ISSUE-10")] == ["archived"] * 4
+    assert {i: after[i] for i in before if i not in ("ISSUE-1", "ISSUE-2", "ISSUE-3", "ISSUE-10")} == {
+        i: before[i] for i in before if i not in ("ISSUE-1", "ISSUE-2", "ISSUE-3", "ISSUE-10")}
+
+
+def test_x6_e3_opening_an_issue_i_take_myself_assigns_it_to_me(fresh_server):
+    me = login(fresh_server, "u1002")
+
+    r = chat(fresh_server, me, "幫我開一張「退貨流程文件」自己負責")
+
+    assert r.status_code == 201, r.text
+    card = r.json()["card"]
+    assert card["blocked_groups"] == []
+    [line] = card_lines(card)
+    assert (line["title"], line["assignee"], line["status"]) == ("退貨流程文件", "u1002", "todo")
+    [written] = submit(fresh_server, me, r.json()["thread_id"], [line])["results"]
+    assert written["outcome"] == "written", written
+    issue = all_issues(fresh_server)[written["issue_id"]]
+    assert (issue["title"], issue["assignee"], issue["reporter"]) == ("退貨流程文件", "u1002", "u1002")
+
+
+def test_x6_e4_the_speaker_taking_over_issue_10_in_a_meeting_becomes_its_assignee(fresh_server):
+    me = login(fresh_server, "u1001")
+    assert my_issues(fresh_server, me)["ISSUE-10"]["assignee"] == "u1004"
+
+    r = upload(fresh_server, me, "m10-take-over", "1211站會.md")
+
+    assert r.status_code == 201, r.text
+    card = r.json()["card"]
+    assert card["blocked_groups"] == []
+    assert [(i["issue"]["id"], i["assignee"]["value"]) for i in card["items"]] == [("ISSUE-10", "u1001")]
+    result = submit(fresh_server, me, r.json()["thread_id"], card_lines(card))
+    assert [x["outcome"] for x in result["results"]] == ["written"]
+    assert all_issues(fresh_server)["ISSUE-10"]["assignee"] == "u1001"
+
+
+def test_x6_e8_two_people_named_offer_both_on_the_card_and_the_one_picked_is_written(fresh_server):
+    me = login(fresh_server, "u1001")
+
+    r = chat(fresh_server, me, "開一張「首頁效能調校」給美玲跟大文")
+
+    assert r.status_code == 201, r.text
+    card = r.json()["card"]
+    assert card["blocked_groups"] == []
+    [item] = card["items"]
+    assert item["assignee"]["value"] is None
+    assert [c["value"] for c in item["assignee"]["candidates"]] == ["u1002", "u1003"]
+    assert item["assignee"]["hint"] == "說到兩位，請選一位負責人"
+    [line] = card_lines(card)
+    [written] = submit(fresh_server, me, r.json()["thread_id"], [{**line, "assignee": "u1003"}])["results"]
+    assert written["outcome"] == "written", written
+    issue = all_issues(fresh_server)[written["issue_id"]]
+    assert (issue["title"], issue["assignee"], issue["reporter"]) == ("首頁效能調校", "u1003", "u1001")

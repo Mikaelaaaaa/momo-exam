@@ -223,6 +223,34 @@ def test_issue_update_card_names_its_own_template():
     assert card["items"][0]["status"]["label"] == "進行中"
 
 
+def test_a_line_without_a_new_value_shows_the_issues_current_values_and_the_field_to_pick():
+    current = Fields(title="結帳頁 bug：優惠券折抵後金額錯誤", assignee="u1001", status="in_progress")
+    item = line(index=0, action="update", issue_id="ISSUE-1", version=1, issue_ref="結帳頁", match_method="contains",
+                match_ratio=0.3, before=current, fields=current, source="我要修改結帳頁狀態", pick="status")
+
+    [shown] = IssueUpdateV1().to_card("t-2", Proposal(kind="request", blocked=[], items=[item]), "u1001", USERS,
+                                      ISSUES)["items"]
+
+    assert shown["pick"] == "status"
+    assert shown["title"] == "結帳頁 bug：優惠券折抵後金額錯誤"
+    assert (shown["assignee"]["value"], shown["assignee"]["label"]) == ("u1001", "王小明")
+    assert (shown["status"]["value"], shown["status"]["choices"]) == ("in_progress", STATUS_CHOICES)
+    assert shown["before"] == {"title": "結帳頁 bug：優惠券折抵後金額錯誤",
+                               "assignee": {"value": "u1001", "label": "王小明"},
+                               "status": {"value": "in_progress", "label": "進行中"}}
+    assert shown["issue"]["choices"] == U1001_SCOPE
+
+
+def test_lines_with_their_new_values_have_nothing_to_pick():
+    assert [i["pick"] for i in to_card(m1_weekly())["items"]] == [None, None, None, None]
+
+
+def test_a_pick_outside_title_assignee_and_status_fails_validation():
+    with pytest.raises(ValidationError, match="pick"):
+        CardItem(index=0, action="update", issue_id="ISSUE-1", version=1, before=None, source="s", pick="reporter",
+                 fields=Fields(title="t", assignee="u1001", status="todo"))
+
+
 def test_registered_templates_are_found():
     assert get_template("meeting-proposal", 1).name == "meeting-proposal"
     assert get_template("issue-update", 1).name == "issue-update"
@@ -475,3 +503,19 @@ def test_render_rejects_unknown_kind():
     with pytest.raises(ValueError, match="chat"):
         render("t-1", {"sub": "u1001", "kind": "chat", "status": "open", "proposal": m1_weekly().model_dump(),
                        "result": None}, USERS, ISSUES)
+
+
+@pytest.mark.parametrize(("said", "candidates", "hint"), [
+    ("美玲跟雅婷", ["u1002", "u1004"], "說到兩位，請選一位負責人"),
+    ("美玲、雅婷、王小明", ["u1001", "u1002", "u1004"], "說到 3 位，請選一位負責人"),
+    ("美玲跟小明", ["u1001", "u1002", "u1006"], "說到兩位，請選一位負責人"),
+])
+def test_x6_e8_several_people_named_offer_them_as_candidates_with_the_count_hint(said, candidates, hint):
+    item = line(index=0, assignee_said=said, assignee_candidates=candidates,
+                fields=Fields.model_construct(title="首頁效能調校", assignee=None, status="todo"), source="s")
+
+    assignee = to_card(Proposal(kind="request", blocked=[], items=[item]))["items"][0]["assignee"]
+
+    offered = [{"value": s, "label": USERS[s]["name"]} for s in candidates]
+    assert assignee == {"value": None, "label": None, "choices": offered, "said": said, "candidates": offered,
+                        "hint": hint}

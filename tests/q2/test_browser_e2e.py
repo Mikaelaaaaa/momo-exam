@@ -320,6 +320,29 @@ def test_example_b_withdraws_issue_2_and_the_drawer_shows_it(page):
     expect(issue_row(page, "ISSUE-2")).to_contain_text("封存")
 
 
+def test_x4_asking_to_change_a_status_without_a_value_submits_once_a_status_is_chosen(page):
+    login(page, "u1001")
+    card = say(page, "我要修改結帳頁狀態", 0)
+
+    only = line(card, 0)
+    expect(only.get_by_test_id("line-title")).to_have_value("結帳頁 bug：優惠券折抵後金額錯誤")
+    expect(only.get_by_test_id("line-assignee")).to_have_value("u1001")
+    expect(only.get_by_test_id("line-status")).to_have_value("")
+    expect(selected_label(only.get_by_test_id("line-status"))).to_have_text("請選擇")
+    button = card.get_by_test_id("card-submit")
+    expect(button).to_be_disabled()
+    only.get_by_test_id("card-line-issue").select_option("ISSUE-1")
+    expect(button).to_be_disabled()
+    only.get_by_test_id("line-status").select_option("done")
+    expect(button).to_be_enabled()
+
+    submit(page, card)
+    expect(card.get_by_test_id("line-outcome")).to_have_text(
+        [re.compile(r"^✓ ISSUE-1\s+結帳頁 bug：優惠券折抵後金額錯誤\s+已更新為「已完成」$")])
+    open_my_issues(page)
+    expect(issue_row(page, "ISSUE-1")).to_contain_text("已完成")
+
+
 def test_c2_asking_to_open_an_issue_gives_a_blank_create_card_submittable_once_titled(page):
     login(page, "u1003")
     card = say(page, "幫我開一張新工單", 0)
