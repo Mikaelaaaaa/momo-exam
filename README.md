@@ -118,6 +118,8 @@ Q2_BASE_URL=http://127.0.0.1:8000 uv run python scripts/q2_scenarios.py
 
 ### 錄示範影片
 
+示範影片：[`docs/q2-demo.mp4`](docs/q2-demo.mp4)（86 秒，真模型 gemini-2.5-flash，全新資料）。
+
 服務起好後（展示帳號），`uv run python scripts/q2_demo_video.py <輸出資料夾>` 用 Playwright 錄一段登入、上傳會議紀錄、送出、對話開單、換人登入的影片，印出影片檔路徑。腳本打 `http://127.0.0.1:8000`。
 
 ### 題目要求對照
