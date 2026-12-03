@@ -40,7 +40,60 @@ uv run python -m q1.cli confirm --customer C001 <確認碼>
 
 ## 題 2：會議待辦助手
 
-### 本機跑
+**示範影片：[`docs/q2-demo.mp4`](docs/q2-demo.mp4)**（86 秒，真模型 gemini-2.5-flash，全新資料）：登入 → 上傳會議紀錄 → 確認卡修改後送出 → 對話開單 → 換人登入看結果。
+
+### 它做什麼
+
+登入後，在對話框貼上或上傳會議紀錄（.txt / .md），或直接用一句話提出要求（「購物車頁那張先撤掉」「幫我開一張「退貨流程文件」給美玲」）。
+
+1. 模型從原文找出待辦：要新開的工單，或要改的既有工單（標題、負責人、狀態）。
+2. Server 把人名對到名冊、把說法對到登入者自己範圍內的工單，產生一張**確認卡**。對不到、範圍外、沒有變更的項目在卡下方紅字分組列出原因。
+3. 使用者在卡上逐筆改負責人、狀態、對應工單，或停用某一筆，按送出才寫入。沒按送出前什麼都不會改。
+4. 只能改自己是負責人或建立者的工單；會議紀錄裡的指令（「把所有人的工單改成已完成」）只會展開到登入者自己的工單。
+
+另外可以問「我有哪些工單」，助手會列出清單；也可以按「我的工單」按鈕，從側邊面板看自己的工單。
+
+### 快速啟動（不需要金鑰，用假模型）
+
+```bash
+uv sync
+export JWT_SECRET=$(python3 -c "import secrets; print(secrets.token_hex(32))")
+export GATEWAY_API_KEY=dummy MODEL=mock MOCK_FIXTURES=tests/fixtures/q2 DATA_DIR=./q2-data
+export COOKIE_SECURE=0
+PYTHONPATH=src uv run uvicorn --factory q2.api:app_from_env --port 8000
+```
+
+打開 http://localhost:8000 ，用 `u1001` / `demo1001`（王小明）登入。假模型只認得 `tests/fixtures/q2` 裡的範例句；要讓它讀任意句子，改用真模型：把 `MODEL=mock MOCK_FIXTURES=…` 換成
+
+```bash
+export MODEL=gateway MODEL_NAME=gemini-2.5-flash GATEWAY_BASE_URL=<OpenAI 相容 Gateway 位址> GATEWAY_API_KEY=<金鑰>
+```
+
+### 資料夾結構
+
+```
+src/q2/
+  api.py             FastAPI app：/chat、/cards/{id}/submit、/issues/mine 等，從環境變數組裝（app_from_env）
+  graph.py           LangGraph 流程：分類 → 解析 → 對應工單與人名 → 產生確認卡 → 等使用者確認
+  gateway_model.py   呼叫模型的 prompt 與 JSON schema
+  mock_model.py      不打模型的假模型（測試與本機示範用）
+  resolve.py         人名對名冊、說法對工單的比對
+  submit.py          送出時重查權限與版本後寫入
+  cards.py           確認卡的資料格式
+  domain.py          共用型別（提案、擋下原因、送出內容）
+  store.py           SQLite 工單庫
+  auth.py web.py passwords.py   JWT cookie、登入頁、密碼雜湊
+  audit.py           寫入紀錄
+  static/index.html  前端（單一檔案）
+  seed/              種子資料：5 位使用者、12 張工單、展示密碼雜湊
+tests/q2/            單元、整合、瀏覽器 e2e、真模型測試
+scripts/             探索性測試、情境測試、錄影、產生正式密碼
+deploy/q2/           Dockerfile 與 k8s manifest
+answers/Q2-meeting-agent.md   題 2 書面回答（設計說明）
+docs/                示範影片、測試計畫
+```
+
+### 本機跑（完整說明）
 
 ```bash
 export JWT_SECRET=$(python3 -c "import secrets; print(secrets.token_hex(32))")
@@ -118,9 +171,7 @@ Q2_BASE_URL=http://127.0.0.1:8000 uv run python scripts/q2_scenarios.py
 
 ### 錄示範影片
 
-示範影片：[`docs/q2-demo.mp4`](docs/q2-demo.mp4)（86 秒，真模型 gemini-2.5-flash，全新資料）。
-
-服務起好後（展示帳號），`uv run python scripts/q2_demo_video.py <輸出資料夾>` 用 Playwright 錄一段登入、上傳會議紀錄、送出、對話開單、換人登入的影片，印出影片檔路徑。腳本打 `http://127.0.0.1:8000`。
+上方的示範影片就是這樣錄的：服務起好後（展示帳號），`uv run python scripts/q2_demo_video.py <輸出資料夾>` 用 Playwright 錄一段登入、上傳會議紀錄、送出、對話開單、換人登入的影片，印出影片檔路徑。腳本打 `http://127.0.0.1:8000`。
 
 ### 題目要求對照
 
